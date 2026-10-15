@@ -1,0 +1,36 @@
+[package]
+name    = "medium-fuzz"
+edition = "2024"
+publish = false
+version = "0.0.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+medium        = { path = ".." }
+tokio         = { version = "1.53.1", features = [ "io-util", "rt" ] }
+
+[[bin]]
+bench = false
+doc   = false
+name  = "worker_protocol"
+path  = "fuzz_targets/worker_protocol.rs"
+test  = false
+
+[[bin]]
+bench = false
+doc   = false
+name  = "nar_copy"
+path  = "fuzz_targets/nar_copy.rs"
+test  = false
+
+[[bin]]
+bench = false
+doc   = false
+name  = "stderr"
+path  = "fuzz_targets/stderr.rs"
+test  = false
+
+[workspace]
