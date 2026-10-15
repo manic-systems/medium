@@ -1,5 +1,11 @@
-/target
+/target/
+
+# Fuzzing
 /fuzz/target
 /fuzz/corpus
 /fuzz/artifacts
-Cargo.lock
+/fuzz/Cargo.lock
+
+# Nix
+/.direnv
+/result*
