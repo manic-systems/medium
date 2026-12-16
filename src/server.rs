@@ -1,39 +1,34 @@
 //! The server side of the worker protocol: decode ops, hand them to a
 //! [`Handler`], encode the replies.
 
+mod build;
+mod stream;
+
 use std::{io, pin::pin};
 
 use tokio::io::{
   AsyncBufReadExt,
   AsyncRead,
-  AsyncReadExt,
   AsyncWrite,
   AsyncWriteExt,
   BufReader,
   BufWriter,
-  copy,
   join,
-  sink,
 };
 
 use crate::{
   BasicDerivation,
-  BuildMode,
   BuildResult,
-  BuildStatus,
   ClientSettings,
   DerivedPath,
   Error,
-  FramedReader,
   KeyedBuildResult,
   PathInfo,
   handshake,
   op,
   stderr::{Logger, Message, write_message},
   wire::{
-    invalid,
     read_bool,
-    read_count,
     read_string,
     read_strings,
     read_u64,
@@ -446,43 +441,8 @@ where
       let path = read_string(reader).await?;
       outcome(handler.is_valid_path(path).await, Reply::Bool)
     },
-    op::ADD_TO_STORE => {
-      let request = AddToStore {
-        name:       read_string(reader).await?,
-        method:     read_string(reader).await?,
-        references: read_strings(reader).await?,
-      };
-      read_bool(reader).await?; // repair
-      let mut dump = FramedReader::new(reader);
-      let result = handler.add_to_store(request, &mut dump).await;
-      dump.drain().await?;
-      outcome(result, |(path, info)| Reply::ValidPathInfo(path, info))
-    },
-    op::BUILD_PATHS => {
-      let targets = DerivedPath::read_list(reader).await?;
-      if read_u64(reader).await? != u64::from(BuildMode::Normal) {
-        return Ok(Outcome::Failed(BAD_MODE.into()));
-      }
-      let mut log = Logger::new(writer);
-      let Some(result) =
-        unless_hung_up(reader, handler.build_paths(targets, &mut log)).await
-      else {
-        return Ok(Outcome::HungUp);
-      };
-      match result {
-        Ok(results) => {
-          let failed = results.iter().find(|r| !r.result.status.is_success());
-          Ok(match failed {
-            None => Outcome::Reply(Reply::One),
-            Some(r) if !r.result.error_msg.is_empty() => {
-              Outcome::Failed(r.result.error_msg.clone())
-            },
-            Some(r) => Outcome::Failed(format!("build of '{}' failed", r.path)),
-          })
-        },
-        Err(e) => outcome(Err::<(), _>(e), |()| Reply::None),
-      }
-    },
+    op::ADD_TO_STORE => stream::add_to_store(reader, handler).await,
+    op::BUILD_PATHS => build::build_paths(reader, writer, handler).await,
     op::ENSURE_PATH => {
       let path = read_string(reader).await?;
       outcome(handler.ensure_path(path).await, |()| Reply::One)
@@ -550,57 +510,10 @@ where
       )
     },
     op::BUILD_DERIVATION => {
-      let drv_path = read_string(reader).await?;
-      let drv = BasicDerivation::read(reader).await?;
-      if read_u64(reader).await? != u64::from(BuildMode::Normal) {
-        return Ok(Outcome::Reply(Reply::BuildResult(BuildResult::failure(
-          BuildStatus::MiscFailure,
-          BAD_MODE,
-        ))));
-      }
-      let mut log = Logger::new(writer);
-      let Some(result) = unless_hung_up(
-        reader,
-        handler.build_derivation(drv_path, drv, &mut log),
-      )
-      .await
-      else {
-        return Ok(Outcome::HungUp);
-      };
-      outcome(result, Reply::BuildResult)
+      build::build_derivation(reader, writer, handler).await
     },
-    op::NAR_FROM_PATH => {
-      let path = read_string(reader).await?;
-      let mut out = NarOut {
-        w:       writer,
-        started: false,
-      };
-      let result = handler.nar_from_path(path, &mut out).await;
-      match result {
-        Ok(()) if !out.started => Ok(Outcome::Reply(Reply::None)),
-        Ok(()) => Ok(Outcome::Reply(Reply::Streamed)),
-        Err(OpError::Failed(message)) if !out.started => {
-          Ok(Outcome::Failed(message))
-        },
-        Err(OpError::Fatal(message)) if !out.started => {
-          Err(OpFailure::Fatal(message))
-        },
-        // Part of the NAR is out; the client cannot tell an error from data.
-        Err(OpError::Failed(message) | OpError::Fatal(message)) => {
-          Err(OpFailure::Connection(Error::Aborted(message)))
-        },
-      }
-    },
-    op::ADD_TO_STORE_NAR => {
-      let path = read_string(reader).await?;
-      let info = PathInfo::read(reader).await?;
-      read_bool(reader).await?; // repair
-      read_bool(reader).await?; // dontCheckSigs
-      let mut nar = FramedReader::new(reader);
-      let result = handler.add_to_store_nar(path, info, &mut nar).await;
-      nar.drain().await?;
-      outcome(result, |()| Reply::None)
-    },
+    op::NAR_FROM_PATH => stream::nar_from_path(reader, writer, handler).await,
+    op::ADD_TO_STORE_NAR => stream::add_to_store_nar(reader, handler).await,
     op::QUERY_MISSING => {
       let targets = DerivedPath::read_list(reader).await?;
       outcome(handler.query_missing(targets).await, Reply::Missing)
@@ -613,41 +526,10 @@ where
       )
     },
     op::ADD_MULTIPLE_TO_STORE => {
-      read_bool(reader).await?; // repair
-      read_bool(reader).await?; // dontCheckSigs
-      let mut stream = FramedReader::new(reader);
-      let result = add_multiple(&mut stream, handler).await;
-      stream.drain().await?;
-      // The stream is drained, so a malformed item only fails this op.
-      match result {
-        Ok(()) => Ok(Outcome::Reply(Reply::None)),
-        Err(AddMultipleError::Op(e)) => {
-          outcome(Err::<(), _>(e), |()| Reply::None)
-        },
-        Err(AddMultipleError::Io(e)) => Ok(Outcome::Failed(e.to_string())),
-      }
+      stream::add_multiple_to_store(reader, handler).await
     },
     op::BUILD_PATHS_WITH_RESULTS => {
-      let targets = DerivedPath::read_list(reader).await?;
-      if read_u64(reader).await? != u64::from(BuildMode::Normal) {
-        let results = targets
-          .into_iter()
-          .map(|path| {
-            KeyedBuildResult {
-              path,
-              result: BuildResult::failure(BuildStatus::MiscFailure, BAD_MODE),
-            }
-          })
-          .collect();
-        return Ok(Outcome::Reply(Reply::KeyedBuildResults(results)));
-      }
-      let mut log = Logger::new(writer);
-      let Some(result) =
-        unless_hung_up(reader, handler.build_paths(targets, &mut log)).await
-      else {
-        return Ok(Outcome::HungUp);
-      };
-      outcome(result, Reply::KeyedBuildResults)
+      build::build_paths_with_results(reader, writer, handler).await
     },
     other => {
       Err(OpFailure::Fatal(format!(
@@ -655,41 +537,6 @@ where
       )))
     },
   }
-}
-
-enum AddMultipleError {
-  Op(OpError),
-  Io(io::Error),
-}
-
-async fn add_multiple<R, H>(
-  stream: &mut FramedReader<'_, R>,
-  handler: &mut H,
-) -> Result<(), AddMultipleError>
-where
-  R: AsyncRead + Unpin + ?Sized,
-  H: Handler,
-{
-  let count = read_count(stream).await.map_err(AddMultipleError::Io)?;
-  for _ in 0..count {
-    let path = read_string(stream).await.map_err(AddMultipleError::Io)?;
-    let info = PathInfo::read(stream).await.map_err(AddMultipleError::Io)?;
-    // The NAR follows inline and only `narSize` says where it ends.
-    if info.nar_size == 0 {
-      return Err(AddMultipleError::Io(invalid(format!(
-        "{path} has no NAR size"
-      ))));
-    }
-    let mut nar = (&mut *stream).take(info.nar_size);
-    handler
-      .add_to_store_nar(path, info, &mut nar)
-      .await
-      .map_err(AddMultipleError::Op)?;
-    copy(&mut nar, &mut sink())
-      .await
-      .map_err(AddMultipleError::Io)?;
-  }
-  Ok(())
 }
 
 async fn write_reply<W>(w: &mut W, reply: Reply) -> io::Result<()>
