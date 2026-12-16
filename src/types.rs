@@ -12,20 +12,23 @@ use std::{
 use hallmark::nixbase32;
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use crate::wire::{
-  invalid,
-  read_bool,
-  read_count,
-  read_string,
-  read_string_map,
-  read_strings,
-  read_u64,
-  write_bool,
-  write_bytes,
-  write_count,
-  write_string_map,
-  write_strings,
-  write_u64,
+use crate::{
+  Error,
+  wire::{
+    invalid,
+    read_bool,
+    read_count,
+    read_string,
+    read_string_map,
+    read_strings,
+    read_u64,
+    write_bool,
+    write_bytes,
+    write_count,
+    write_string_map,
+    write_strings,
+    write_u64,
+  },
 };
 
 /// Worker protocol op numbers, matching the `WorkerProto::Op` enum of Nix and
@@ -86,46 +89,116 @@ pub mod op {
   pub const ADD_PERM_ROOT: u64 = 47;
 }
 
-/// [`BuildResult`] status values, matching `BuildResult::Status` of Nix.
-pub mod status {
-  /// The outputs were built.
-  pub const BUILT: u32 = 0;
-  /// The outputs were fetched from a substituter.
-  pub const SUBSTITUTED: u32 = 1;
-  /// The outputs were already valid, so nothing was done.
-  pub const ALREADY_VALID: u32 = 2;
-  /// The build failed and retrying will not help.
-  pub const PERMANENT_FAILURE: u32 = 3;
-  /// An input was not available.
-  pub const INPUT_REJECTED: u32 = 4;
-  /// An output was rejected, for example by output checks.
-  pub const OUTPUT_REJECTED: u32 = 5;
-  /// The build failed but retrying might succeed.
-  pub const TRANSIENT_FAILURE: u32 = 6;
-  /// A previous failure was cached and reused.
-  pub const CACHED_FAILURE: u32 = 7;
-  /// The build exceeded its time limit.
-  pub const TIMED_OUT: u32 = 8;
-  /// The build failed for an unclassified reason.
-  pub const MISC_FAILURE: u32 = 9;
-  /// A dependency of the target failed to build.
-  pub const DEPENDENCY_FAILED: u32 = 10;
-  /// The build produced more log output than allowed.
-  pub const LOG_LIMIT_EXCEEDED: u32 = 11;
-  /// A check build found the output to be non-deterministic.
-  pub const NOT_DETERMINISTIC: u32 = 12;
-  /// The derivation resolved to one whose outputs were already valid.
-  pub const RESOLVES_TO_ALREADY_VALID: u32 = 13;
-  /// No substituters were configured to fetch the outputs.
-  pub const NO_SUBSTITUTERS: u32 = 14;
+/// How to realise build targets, matching `BuildMode` of Nix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BuildMode {
+  /// Build or substitute missing outputs.
+  #[default]
+  Normal = 0,
+  /// Rebuild or re-substitute corrupt outputs.
+  Repair = 1,
+  /// Rebuild valid outputs and check determinism.
+  Check  = 2,
+}
 
-  /// Whether a status means the outputs are valid.
+impl TryFrom<u64> for BuildMode {
+  type Error = Error;
+
+  fn try_from(n: u64) -> Result<Self, Error> {
+    match n {
+      0 => Ok(Self::Normal),
+      1 => Ok(Self::Repair),
+      2 => Ok(Self::Check),
+      n => Err(Error::Protocol(format!("unknown build mode {n}"))),
+    }
+  }
+}
+
+impl From<BuildMode> for u64 {
+  fn from(mode: BuildMode) -> Self {
+    mode as Self
+  }
+}
+
+/// How building one target went, matching `BuildResult::Status` of Nix.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BuildStatus {
+  /// The outputs were built.
+  #[default]
+  Built                  = 0,
+  /// The outputs were fetched from a substituter.
+  Substituted            = 1,
+  /// The outputs were already valid, so nothing was done.
+  AlreadyValid           = 2,
+  /// The build failed and retrying will not help.
+  PermanentFailure       = 3,
+  /// An input was not available.
+  InputRejected          = 4,
+  /// An output was rejected, for example by output checks.
+  OutputRejected         = 5,
+  /// The build failed but retrying might succeed.
+  TransientFailure       = 6,
+  /// A previous failure was cached and reused.
+  CachedFailure          = 7,
+  /// The build exceeded its time limit.
+  TimedOut               = 8,
+  /// The build failed for an unclassified reason.
+  MiscFailure            = 9,
+  /// A dependency of the target failed to build.
+  DependencyFailed       = 10,
+  /// The build produced more log output than allowed.
+  LogLimitExceeded       = 11,
+  /// A check build found the output to be non-deterministic.
+  NotDeterministic       = 12,
+  /// The derivation resolved to one whose outputs were already valid.
+  ResolvesToAlreadyValid = 13,
+  /// No substituters were configured to fetch the outputs.
+  NoSubstituters         = 14,
+}
+
+impl BuildStatus {
+  /// Whether the outputs are valid.
   #[must_use]
-  pub const fn is_success(status: u32) -> bool {
+  pub const fn is_success(self) -> bool {
     matches!(
-      status,
-      BUILT | SUBSTITUTED | ALREADY_VALID | RESOLVES_TO_ALREADY_VALID
+      self,
+      Self::Built
+        | Self::Substituted
+        | Self::AlreadyValid
+        | Self::ResolvesToAlreadyValid
     )
+  }
+}
+
+impl TryFrom<u64> for BuildStatus {
+  type Error = Error;
+
+  fn try_from(n: u64) -> Result<Self, Error> {
+    Ok(match n {
+      0 => Self::Built,
+      1 => Self::Substituted,
+      2 => Self::AlreadyValid,
+      3 => Self::PermanentFailure,
+      4 => Self::InputRejected,
+      5 => Self::OutputRejected,
+      6 => Self::TransientFailure,
+      7 => Self::CachedFailure,
+      8 => Self::TimedOut,
+      9 => Self::MiscFailure,
+      10 => Self::DependencyFailed,
+      11 => Self::LogLimitExceeded,
+      12 => Self::NotDeterministic,
+      13 => Self::ResolvesToAlreadyValid,
+      14 => Self::NoSubstituters,
+      n => return Err(Error::Protocol(format!("unknown build status {n}"))),
+    })
+  }
+}
+
+impl From<BuildStatus> for u64 {
+  fn from(status: BuildStatus) -> Self {
+    status as Self
   }
 }
 
@@ -481,8 +554,8 @@ fn block_on<F: Future>(fut: F) -> F::Output {
 /// Result of building one target, protocol 1.35 layout.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BuildResult {
-  /// One of the [`status`] values.
-  pub status:               u32,
+  /// How the build went.
+  pub status:               BuildStatus,
   /// Human-readable failure message, empty on success.
   pub error_msg:            String,
   /// How many times the build ran, for check builds.
@@ -505,7 +578,7 @@ const ZERO_HASH: &str =
 impl BuildResult {
   /// A failed result.
   #[must_use]
-  pub fn failure(status: u32, error_msg: impl Into<String>) -> Self {
+  pub fn failure(status: BuildStatus, error_msg: impl Into<String>) -> Self {
     Self {
       status,
       error_msg: error_msg.into(),
@@ -544,7 +617,8 @@ impl BuildResult {
     R: AsyncRead + Unpin + ?Sized,
   {
     Ok(Self {
-      status:               read_u32(r).await?,
+      status:               BuildStatus::try_from(read_u64(r).await?)
+        .map_err(|e| invalid(e.to_string()))?,
       error_msg:            read_string(r).await?,
       times_built:          read_u32(r).await?,
       is_non_deterministic: read_bool(r).await?,

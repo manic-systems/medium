@@ -3,7 +3,9 @@ use std::collections::HashMap;
 use medium::{
   AddToStore,
   BasicDerivation,
+  BuildMode,
   BuildResult,
+  BuildStatus,
   Client,
   DerivedPath,
   Handler,
@@ -15,7 +17,6 @@ use medium::{
   Source,
   ca,
   serve,
-  status,
   stderr::Logger,
 };
 use tokio::io::{AsyncReadExt, duplex, split};
@@ -209,7 +210,7 @@ impl Handler for Store {
           medium::KeyedBuildResult {
             path,
             result: BuildResult {
-              status: status::ALREADY_VALID,
+              status: BuildStatus::AlreadyValid,
               ..BuildResult::default()
             },
           }
@@ -303,11 +304,11 @@ async fn handshake_and_ops() {
     assert!(client.is_valid_path(multi_path).await.unwrap());
 
     let results = client
-      .build_paths_with_results(&targets, 0, async |_| {})
+      .build_paths_with_results(&targets, BuildMode::Normal, async |_| {})
       .await
       .unwrap();
     assert_eq!(results.len(), 1);
-    assert_eq!(results[0].result.status, status::ALREADY_VALID);
+    assert_eq!(results[0].result.status, BuildStatus::AlreadyValid);
   };
 
   let (server_result, ()) = tokio::join!(server, client);

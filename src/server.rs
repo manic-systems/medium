@@ -18,7 +18,9 @@ use tokio::io::{
 
 use crate::{
   BasicDerivation,
+  BuildMode,
   BuildResult,
+  BuildStatus,
   ClientSettings,
   DerivedPath,
   Error,
@@ -27,7 +29,6 @@ use crate::{
   PathInfo,
   handshake,
   op,
-  status,
   stderr::{Logger, Message, write_message},
   wire::{
     invalid,
@@ -450,7 +451,7 @@ where
     },
     op::BUILD_PATHS => {
       let targets = DerivedPath::read_list(reader).await?;
-      if read_u64(reader).await? != 0 {
+      if read_u64(reader).await? != u64::from(BuildMode::Normal) {
         return Ok(Outcome::Failed(BAD_MODE.into()));
       }
       let mut log = Logger::new(writer);
@@ -461,9 +462,7 @@ where
       };
       match result {
         Ok(results) => {
-          let failed = results
-            .iter()
-            .find(|r| !status::is_success(r.result.status));
+          let failed = results.iter().find(|r| !r.result.status.is_success());
           Ok(match failed {
             None => Outcome::Reply(Reply::One),
             Some(r) if !r.result.error_msg.is_empty() => {
@@ -537,9 +536,9 @@ where
     op::BUILD_DERIVATION => {
       let drv_path = read_string(reader).await?;
       let drv = BasicDerivation::read(reader).await?;
-      if read_u64(reader).await? != 0 {
+      if read_u64(reader).await? != u64::from(BuildMode::Normal) {
         return Ok(Outcome::Reply(Reply::BuildResult(BuildResult::failure(
-          status::MISC_FAILURE,
+          BuildStatus::MiscFailure,
           BAD_MODE,
         ))));
       }
@@ -614,13 +613,13 @@ where
     },
     op::BUILD_PATHS_WITH_RESULTS => {
       let targets = DerivedPath::read_list(reader).await?;
-      if read_u64(reader).await? != 0 {
+      if read_u64(reader).await? != u64::from(BuildMode::Normal) {
         let results = targets
           .into_iter()
           .map(|path| {
             KeyedBuildResult {
               path,
-              result: BuildResult::failure(status::MISC_FAILURE, BAD_MODE),
+              result: BuildResult::failure(BuildStatus::MiscFailure, BAD_MODE),
             }
           })
           .collect();

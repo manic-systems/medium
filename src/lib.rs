@@ -99,7 +99,9 @@ pub use server::{
 };
 pub use types::{
   BasicDerivation,
+  BuildMode,
   BuildResult,
+  BuildStatus,
   ClientSettings,
   DerivationOutput,
   DerivedPath,
@@ -113,5 +115,4 @@ pub use types::{
   hex_encode,
   op,
   parse_nar_hash,
-  status,
 };

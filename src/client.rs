@@ -4,6 +4,7 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufStream};
 
 use crate::{
   BasicDerivation,
+  BuildMode,
   BuildResult,
   ClientSettings,
   DerivedPath,
@@ -285,13 +286,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
   pub async fn build_paths(
     &mut self,
     targets: &[DerivedPath],
-    mode: u64,
+    mode: BuildMode,
     mut on_message: impl AsyncFnMut(Message),
   ) -> Result<(), Error> {
     self
       .run(op::BUILD_PATHS, async |this| {
         DerivedPath::write_list(targets, &mut this.stream).await?;
-        write_u64(&mut this.stream, mode).await?;
+        write_u64(&mut this.stream, mode.into()).await?;
         this.finish(&mut on_message).await?;
         read_u64(&mut this.stream).await?;
         Ok(())
@@ -331,14 +332,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     &mut self,
     drv_path: &str,
     drv: &BasicDerivation,
-    mode: u64,
+    mode: BuildMode,
     mut on_message: impl AsyncFnMut(Message),
   ) -> Result<BuildResult, Error> {
     self
       .run(op::BUILD_DERIVATION, async |this| {
         write_bytes(&mut this.stream, drv_path).await?;
         drv.write(&mut this.stream).await?;
-        write_u64(&mut this.stream, mode).await?;
+        write_u64(&mut this.stream, mode.into()).await?;
         this.finish(&mut on_message).await?;
         Ok(BuildResult::read(&mut this.stream).await?)
       })
@@ -379,13 +380,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
   pub async fn build_paths_with_results(
     &mut self,
     targets: &[DerivedPath],
-    mode: u64,
+    mode: BuildMode,
     mut on_message: impl AsyncFnMut(Message),
   ) -> Result<Vec<KeyedBuildResult>, Error> {
     self
       .run(op::BUILD_PATHS_WITH_RESULTS, async |this| {
         DerivedPath::write_list(targets, &mut this.stream).await?;
-        write_u64(&mut this.stream, mode).await?;
+        write_u64(&mut this.stream, mode.into()).await?;
         this.finish(&mut on_message).await?;
         let n = read_count(&mut this.stream).await?;
         let mut results = Vec::with_capacity(n.min(1024));
