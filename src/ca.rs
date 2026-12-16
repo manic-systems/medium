@@ -180,8 +180,20 @@ mod tests {
   }
 
   #[test]
-  fn recursive_path_is_valid() {
-    let path = Method::Recursive.store_path("x", &[0; 32], &[]).unwrap();
-    assert!(path.parse::<StorePath>().is_ok());
+  fn recursive_path_includes_references() {
+    let digest = nixbase32::decode(
+      b"1xqkzcb3909fp07qngljr4wcdnrh1gdam1m2n29i6hhrxlmkgkv1",
+    )
+    .unwrap()
+    .try_into()
+    .unwrap();
+    let references =
+      ["/nix/store/dxwkwjzdaq7ka55pkk252gh32bgpmql4-foo".to_owned()];
+    assert_eq!(
+      Method::Recursive
+        .store_path("baz", &digest, &references)
+        .unwrap(),
+      "/nix/store/s89y431zzhmdn3k8r96rvakryddkpv2v-baz"
+    );
   }
 }
