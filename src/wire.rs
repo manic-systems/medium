@@ -8,8 +8,8 @@ use std::{collections::BTreeMap, io};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// Largest byte string accepted from a peer. Derivation environments can carry
-/// large values, so this is generous.
+/// Largest byte string accepted from a peer, including derivation environment
+/// values.
 pub const MAX_STRING: usize = 64 << 20;
 
 /// Largest collection count accepted from a peer.
@@ -56,13 +56,16 @@ where
 ///
 /// # Errors
 ///
-/// Fails on I/O errors, a length above `max`, and non-zero padding.
+/// Fails on I/O errors, a length above `max` or `usize::MAX`, and non-zero
+/// padding.
 pub async fn read_bytes_limited<R>(r: &mut R, max: usize) -> io::Result<Vec<u8>>
 where
   R: AsyncRead + Unpin + ?Sized,
 {
   let len = read_u64(r).await?;
-  let len = usize::try_from(len).unwrap_or(usize::MAX);
+  let len = usize::try_from(len).map_err(|_| {
+    invalid(format!("byte string length {len} does not fit in usize"))
+  })?;
   if len > max {
     return Err(invalid(format!("byte string of {len} bytes is too large")));
   }
