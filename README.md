@@ -49,7 +49,7 @@ async fn run(listener: UnixListener) -> std::io::Result<()> {
   loop {
     let (conn, _) = listener.accept().await?;
     let (reader, writer) = conn.into_split();
-    let _ = serve(reader, writer, "medium 1.0", &mut MyStore).await;
+    let _ = serve(reader, writer, "medium 0.1", &mut MyStore).await;
   }
 }
 ```

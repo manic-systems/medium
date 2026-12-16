@@ -47,7 +47,7 @@
 //!     // `serve` borrows the handler; run it per connection (or move it into
 //!     // a `tokio::task::spawn_local` on a `LocalSet`, since the op futures
 //!     // hold non-`Send` stream borrows).
-//!     let _ = serve(reader, writer, "medium 1.0", &mut store).await;
+//!     let _ = serve(reader, writer, "medium 0.1", &mut store).await;
 //!   }
 //! }
 //! ```

@@ -4,7 +4,7 @@
 }:
 rustPlatform.buildRustPackage (finalAttrs: {
   pname = "medium";
-  version = "1.0.0";
+  version = "0.1.0";
   src = let
     fs = lib.fileset;
     s = ../.;
