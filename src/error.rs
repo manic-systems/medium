@@ -15,9 +15,6 @@ pub enum Error {
   /// The peer speaks an unsupported protocol version.
   #[error("unsupported protocol version {}.{}", .0 >> 8, .0 & 0xFF)]
   Version(u64),
-  /// The daemon does not consider us a trusted user.
-  #[error("the nix daemon does not trust us")]
-  NotTrusted,
   /// The daemon reported an error for an op.
   #[error("{0}")]
   Daemon(String),

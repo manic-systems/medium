@@ -11,7 +11,7 @@ use crate::{
   KeyedBuildResult,
   PathInfo,
   framed::write_framed,
-  handshake::{self, ServerHello},
+  handshake::{self, ServerHello, Trust},
   nar,
   op,
   server::{Missing, Root},
@@ -60,6 +60,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
   #[must_use]
   pub fn protocol_version(&self) -> u64 {
     self.hello.version
+  }
+
+  /// Daemon trust classification, or `None` if unreported.
+  #[must_use]
+  pub fn trust(&self) -> Option<Trust> {
+    self.hello.trust
   }
 
   async fn start(&mut self, opcode: u64) -> Result<(), Error> {

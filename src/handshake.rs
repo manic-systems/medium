@@ -60,6 +60,15 @@ where
   Ok(client)
 }
 
+/// Whether the daemon treats the client as trusted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trust {
+  /// Privileged ops are allowed.
+  Trusted,
+  /// Privileged ops are rejected.
+  NotTrusted,
+}
+
 /// What the daemon told us during the client handshake.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerHello {
@@ -67,14 +76,16 @@ pub struct ServerHello {
   pub version:        u64,
   /// Free-form daemon version string.
   pub daemon_version: String,
+  /// Daemon trust classification, or `None` if unreported.
+  pub trust:          Option<Trust>,
 }
 
 /// Run the client side of the handshake.
 ///
 /// # Errors
 ///
-/// Fails on bad magic, a daemon older than 1.35, a daemon that does not
-/// trust us, and I/O errors.
+/// Fails on bad magic, a daemon older than 1.35, an unknown trust status, and
+/// I/O errors.
 pub async fn client<S>(stream: &mut S) -> Result<ServerHello, Error>
 where
   S: AsyncRead + AsyncWrite + Unpin + ?Sized,
@@ -95,10 +106,14 @@ where
   stream.flush().await?;
 
   let daemon_version = read_string(stream).await?;
-  let trust = read_u64(stream).await?;
-  if trust != 1 {
-    return Err(Error::NotTrusted);
-  }
+  let trust = match read_u64(stream).await? {
+    0 => None,
+    1 => Some(Trust::Trusted),
+    2 => Some(Trust::NotTrusted),
+    other => {
+      return Err(Error::Protocol(format!("unknown trust status {other}")));
+    },
+  };
   loop {
     match read_message(stream).await? {
       Message::Last => break,
@@ -109,5 +124,6 @@ where
   Ok(ServerHello {
     version,
     daemon_version,
+    trust,
   })
 }
