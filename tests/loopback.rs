@@ -287,8 +287,12 @@ async fn handshake_and_ops() {
 
     let nar2 = sample_nar();
     let nar_path = "/nix/store/11111111111111111111111111111111-nar";
+    let info = PathInfo {
+      nar_size: nar2.len() as u64,
+      ..PathInfo::default()
+    };
     client
-      .add_to_store_nar(nar_path, &PathInfo::default(), &nar2, true)
+      .add_to_store_nar(nar_path, &info, &mut nar2.as_slice(), true)
       .await
       .unwrap();
     assert!(client.is_valid_path(nar_path).await.unwrap());

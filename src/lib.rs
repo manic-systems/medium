@@ -85,7 +85,7 @@ pub mod wire;
 
 pub use client::Client;
 pub use error::Error;
-pub use framed::{FramedReader, write_framed};
+pub use framed::{FramedReader, copy_framed, write_framed};
 pub use handshake::{ServerHello, Trust};
 pub use server::{
   AddToStore,

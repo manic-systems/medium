@@ -14,7 +14,7 @@ use crate::{
   GcResult,
   KeyedBuildResult,
   PathInfo,
-  framed::write_framed,
+  framed::{copy_framed, write_framed},
   handshake::{self, ServerHello, Trust},
   nar,
   op,
@@ -627,29 +627,29 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
       .await
   }
 
-  /// `AddToStoreNar`: add a path whose metadata is already known, streaming
-  /// `nar` as the framed NAR payload. `info.nar_size` is overwritten with the
-  /// length of `nar`, which is what the daemon reads.
+  /// Stream `nar` into the store under `path`. The daemon rejects the upload
+  /// unless `info.nar_size` and `info.nar_hash` match.
   ///
   /// # Errors
   ///
   /// Fails on I/O errors and daemon errors.
-  pub async fn add_to_store_nar(
+  pub async fn add_to_store_nar<R>(
     &mut self,
     path: &str,
     info: &PathInfo,
-    nar: &[u8],
+    nar: &mut R,
     check_sigs: bool,
-  ) -> Result<(), Error> {
-    let mut info = info.clone();
-    info.nar_size = nar.len() as u64;
+  ) -> Result<(), Error>
+  where
+    R: AsyncRead + Unpin + ?Sized,
+  {
     self
       .run(op::ADD_TO_STORE_NAR, async |this| {
         write_bytes(&mut this.stream, path).await?;
         info.write(&mut this.stream).await?;
         write_bool(&mut this.stream, false).await?; // repair
         write_bool(&mut this.stream, !check_sigs).await?;
-        write_framed(&mut this.stream, nar, DUMP_CHUNK).await?;
+        copy_framed(nar, &mut this.stream, DUMP_CHUNK).await?;
         this.finish_quietly().await
       })
       .await

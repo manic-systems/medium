@@ -7,7 +7,15 @@ use std::{
   task::{Context, Poll, ready},
 };
 
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf, copy, sink};
+use tokio::io::{
+  AsyncRead,
+  AsyncReadExt,
+  AsyncWrite,
+  AsyncWriteExt,
+  ReadBuf,
+  copy,
+  sink,
+};
 
 /// Reads the payload of a framed stream from the underlying reader.
 ///
@@ -110,10 +118,34 @@ where
   w.write_u64_le(0).await
 }
 
+/// Stream `r` as framed chunks of at most `chunk` bytes, ending with a zero
+/// frame.
+///
+/// # Errors
+///
+/// Fails if reading or writing fails.
+pub async fn copy_framed<R, W>(
+  r: &mut R,
+  w: &mut W,
+  chunk: usize,
+) -> io::Result<()>
+where
+  R: AsyncRead + Unpin + ?Sized,
+  W: AsyncWrite + Unpin + ?Sized,
+{
+  let mut buf = vec![0; chunk.max(1)];
+  loop {
+    let n = r.read(&mut buf).await?;
+    if n == 0 {
+      return w.write_u64_le(0).await;
+    }
+    w.write_u64_le(n as u64).await?;
+    w.write_all(&buf[..n]).await?;
+  }
+}
+
 #[cfg(test)]
 mod tests {
-  use tokio::io::AsyncReadExt;
-
   use super::*;
 
   async fn framed(data: &[u8], chunk: usize) -> Vec<u8> {
