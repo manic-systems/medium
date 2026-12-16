@@ -55,20 +55,19 @@ where
     started: false,
   };
   let result = handler.nar_from_path(path, &mut out).await;
-  match result {
-    Ok(()) if !out.started => Ok(Outcome::Reply(Reply::None)),
-    Ok(()) => Ok(Outcome::Reply(Reply::Streamed)),
-    Err(OpError::Failed(message)) if !out.started => {
-      Ok(Outcome::Failed(message))
-    },
-    Err(OpError::Fatal(message)) if !out.started => {
-      Err(OpFailure::Fatal(message))
-    },
-    // Part of the NAR is out, so the client cannot tell an error from data.
-    Err(OpError::Failed(message) | OpError::Fatal(message)) => {
-      Err(OpFailure::Connection(Error::Aborted(message)))
-    },
+  if out.started {
+    // The stderr terminator was already attempted, so errors cannot be sent.
+    return result
+      .map(|()| Outcome::Reply(Reply::Streamed))
+      .map_err(|e| {
+        let (OpError::Failed(message) | OpError::Fatal(message)) = e;
+        OpFailure::Connection(Error::Aborted(message))
+      });
   }
+  outcome(
+    result.and_then(|()| Err(OpError::failed("handler returned no NAR data"))),
+    |()| Reply::None,
+  )
 }
 
 pub(super) async fn add_to_store_nar<R, H>(
@@ -83,10 +82,13 @@ where
   let info = PathInfo::read(reader).await?;
   read_bool(reader).await?; // repair
   read_bool(reader).await?; // dontCheckSigs
-  let mut nar = FramedReader::new(reader);
-  let result = handler.add_to_store_nar(path, info, &mut nar).await;
-  nar.drain().await?;
-  outcome(result, |()| Reply::None)
+  let mut stream = FramedReader::new(reader);
+  let result = add_sized_nar(&mut stream, handler, path, info).await;
+  let extra = copy(&mut stream, &mut sink()).await?;
+  if extra != 0 && result.is_ok() {
+    return Ok(Outcome::Failed("NAR exceeds declared size".into()));
+  }
+  upload_outcome(result)
 }
 
 pub(super) async fn add_multiple_to_store<R, H>(
@@ -102,45 +104,65 @@ where
   let mut stream = FramedReader::new(reader);
   let result = add_multiple(&mut stream, handler).await;
   stream.drain().await?;
-  // The stream is drained, so a malformed item only fails this op.
-  match result {
-    Ok(()) => Ok(Outcome::Reply(Reply::None)),
-    Err(AddMultipleError::Op(e)) => outcome(Err::<(), _>(e), |()| Reply::None),
-    Err(AddMultipleError::Io(e)) => Ok(Outcome::Failed(e.to_string())),
-  }
+  upload_outcome(result)
 }
 
-enum AddMultipleError {
+enum UploadError {
   Op(OpError),
   Io(io::Error),
+}
+
+fn upload_outcome(
+  result: Result<(), UploadError>,
+) -> Result<Outcome, OpFailure> {
+  // Framing was drained, so a malformed payload only fails this operation.
+  match result {
+    Ok(()) => Ok(Outcome::Reply(Reply::None)),
+    Err(UploadError::Op(e)) => outcome(Err::<(), _>(e), |()| Reply::None),
+    Err(UploadError::Io(e)) => Ok(Outcome::Failed(e.to_string())),
+  }
 }
 
 async fn add_multiple<R, H>(
   stream: &mut FramedReader<'_, R>,
   handler: &mut H,
-) -> Result<(), AddMultipleError>
+) -> Result<(), UploadError>
 where
   R: AsyncRead + Unpin + ?Sized,
   H: Handler,
 {
-  let count = read_count(stream).await.map_err(AddMultipleError::Io)?;
+  let count = read_count(stream).await.map_err(UploadError::Io)?;
   for _ in 0..count {
-    let path = read_string(stream).await.map_err(AddMultipleError::Io)?;
-    let info = PathInfo::read(stream).await.map_err(AddMultipleError::Io)?;
-    // The NAR follows inline and only `narSize` says where it ends.
+    let path = read_string(stream).await.map_err(UploadError::Io)?;
+    let info = PathInfo::read(stream).await.map_err(UploadError::Io)?;
+    // Inline NARs have no framing of their own.
     if info.nar_size == 0 {
-      return Err(AddMultipleError::Io(invalid(format!(
-        "{path} has no NAR size"
-      ))));
+      return Err(UploadError::Io(invalid(format!("{path} has no NAR size"))));
     }
-    let mut nar = (&mut *stream).take(info.nar_size);
-    handler
-      .add_to_store_nar(path, info, &mut nar)
-      .await
-      .map_err(AddMultipleError::Op)?;
-    copy(&mut nar, &mut sink())
-      .await
-      .map_err(AddMultipleError::Io)?;
+    add_sized_nar(stream, handler, path, info).await?;
+  }
+  Ok(())
+}
+
+async fn add_sized_nar<R, H>(
+  stream: &mut R,
+  handler: &mut H,
+  path: String,
+  info: PathInfo,
+) -> Result<(), UploadError>
+where
+  R: AsyncRead + Unpin + ?Sized,
+  H: Handler,
+{
+  let mut nar = stream.take(info.nar_size);
+  let result = handler.add_to_store_nar(path, info, &mut nar).await;
+  copy(&mut nar, &mut sink()).await.map_err(UploadError::Io)?;
+  result.map_err(UploadError::Op)?;
+  if nar.limit() != 0 {
+    return Err(UploadError::Io(io::Error::new(
+      io::ErrorKind::UnexpectedEof,
+      "NAR is shorter than declared size",
+    )));
   }
   Ok(())
 }

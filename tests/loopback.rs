@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, io};
 
 use medium::{
   AddToStore,
@@ -8,6 +8,7 @@ use medium::{
   BuildStatus,
   Client,
   DerivedPath,
+  Error,
   Handler,
   Missing,
   NarOut,
@@ -16,10 +17,14 @@ use medium::{
   Root,
   Source,
   ca,
+  handshake,
+  op,
   serve,
-  stderr::Logger,
+  stderr::{Logger, Message, read_message},
+  wire::{read_bool, write_bool, write_bytes, write_count, write_u64},
+  write_framed,
 };
-use tokio::io::{AsyncReadExt, duplex, split};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex, split};
 
 #[derive(Default)]
 struct Store {
@@ -27,6 +32,27 @@ struct Store {
   sigs:         HashMap<String, Vec<String>>,
   temp_roots:   Vec<String>,
   realisations: Vec<String>,
+  upload:       UploadBehavior,
+  download:     DownloadBehavior,
+}
+
+#[derive(Default)]
+enum UploadBehavior {
+  #[default]
+  Read,
+  Ignore,
+  Fail,
+  Fatal,
+}
+
+#[derive(Default)]
+enum DownloadBehavior {
+  #[default]
+  Read,
+  Empty,
+  EmptyWrite,
+  FailBefore,
+  FailAfter,
 }
 
 #[allow(
@@ -155,13 +181,31 @@ impl Handler for Store {
     path: String,
     out: &mut NarOut<'_>,
   ) -> Result<(), OpError> {
+    match self.download {
+      DownloadBehavior::Read => {},
+      DownloadBehavior::Empty => return Ok(()),
+      DownloadBehavior::EmptyWrite => {
+        out
+          .write(&[])
+          .await
+          .map_err(|e| OpError::Fatal(e.to_string()))?;
+        return Ok(());
+      },
+      DownloadBehavior::FailBefore => return Err(OpError::failed("no NAR")),
+      DownloadBehavior::FailAfter => {
+        out
+          .write(&[42; 16 * 1024])
+          .await
+          .map_err(|e| OpError::Fatal(e.to_string()))?;
+        return Err(OpError::failed("NAR source failed"));
+      },
+    }
     let nar = self
       .nars
       .get(&path)
-      .ok_or_else(|| OpError::failed(format!("no such path {path}")))?
-      .clone();
+      .ok_or_else(|| OpError::failed(format!("no such path {path}")))?;
     out
-      .write(&nar)
+      .write(nar)
       .await
       .map_err(|e| OpError::Fatal(e.to_string()))
   }
@@ -172,6 +216,14 @@ impl Handler for Store {
     _: PathInfo,
     nar: &mut Source<'_>,
   ) -> Result<(), OpError> {
+    match self.upload {
+      UploadBehavior::Read => {},
+      UploadBehavior::Ignore => return Ok(()),
+      UploadBehavior::Fail => return Err(OpError::failed("upload rejected")),
+      UploadBehavior::Fatal => {
+        return Err(OpError::Fatal("fatal upload".into()));
+      },
+    }
     let mut bytes = Vec::new();
     nar
       .read_to_end(&mut bytes)
@@ -317,4 +369,275 @@ async fn handshake_and_ops() {
 
   let (server_result, ()) = tokio::join!(server, client);
   server_result.unwrap();
+}
+
+async fn assert_next_request_aligned(stream: &mut DuplexStream) {
+  write_u64(stream, op::IS_VALID_PATH).await.unwrap();
+  write_bytes(stream, "present").await.unwrap();
+  assert_eq!(read_message(stream).await.unwrap(), Message::Last);
+  assert!(read_bool(stream).await.unwrap());
+}
+
+fn failure_store(upload: UploadBehavior, download: DownloadBehavior) -> Store {
+  Store {
+    nars: HashMap::from([("present".into(), sample_nar())]),
+    upload,
+    download,
+    ..Store::default()
+  }
+}
+
+async fn send_single_upload(
+  stream: &mut DuplexStream,
+  size: u64,
+  bytes: &[u8],
+) {
+  write_u64(stream, op::ADD_TO_STORE_NAR).await.unwrap();
+  write_bytes(stream, "uploaded").await.unwrap();
+  PathInfo {
+    nar_size: size,
+    ..PathInfo::default()
+  }
+  .write(stream)
+  .await
+  .unwrap();
+  write_bool(stream, false).await.unwrap();
+  write_bool(stream, true).await.unwrap();
+  write_framed(stream, bytes, 2).await.unwrap();
+}
+
+async fn send_multiple_upload(
+  stream: &mut DuplexStream,
+  items: &[(&str, u64, &[u8])],
+) {
+  let mut payload = Vec::new();
+  write_count(&mut payload, items.len()).await.unwrap();
+  for (path, size, bytes) in items {
+    write_bytes(&mut payload, path).await.unwrap();
+    PathInfo {
+      nar_size: *size,
+      ..PathInfo::default()
+    }
+    .write(&mut payload)
+    .await
+    .unwrap();
+    payload.extend_from_slice(bytes);
+  }
+  write_u64(stream, op::ADD_MULTIPLE_TO_STORE).await.unwrap();
+  write_bool(stream, false).await.unwrap();
+  write_bool(stream, true).await.unwrap();
+  write_framed(stream, &payload, 3).await.unwrap();
+}
+
+#[tokio::test]
+async fn single_upload_size_mismatch_fails_and_preserves_next_request() {
+  for size in [2, 4] {
+    let (mut client, server) = duplex(64 * 1024);
+    let (reader, writer) = split(server);
+    let mut store =
+      failure_store(UploadBehavior::Ignore, DownloadBehavior::Read);
+    let server = serve(reader, writer, "test", &mut store);
+    let client = async move {
+      handshake::client(&mut client).await.unwrap();
+      send_single_upload(&mut client, size, b"abc").await;
+      assert!(matches!(
+        read_message(&mut client).await.unwrap(),
+        Message::Error(_)
+      ));
+      assert_next_request_aligned(&mut client).await;
+    };
+    let (result, ()) = tokio::join!(server, client);
+    result.unwrap();
+  }
+}
+
+#[tokio::test]
+async fn single_upload_handler_cannot_read_past_declared_size() {
+  let (mut client, server) = duplex(64 * 1024);
+  let (reader, writer) = split(server);
+  let mut store = failure_store(UploadBehavior::Read, DownloadBehavior::Read);
+  let server = serve(reader, writer, "test", &mut store);
+  let client = async move {
+    handshake::client(&mut client).await.unwrap();
+    send_single_upload(&mut client, 2, b"abc").await;
+    assert!(matches!(
+      read_message(&mut client).await.unwrap(),
+      Message::Error(_)
+    ));
+    assert_next_request_aligned(&mut client).await;
+  };
+  let (result, ()) = tokio::join!(server, client);
+  result.unwrap();
+  assert_eq!(store.nars.get("uploaded").unwrap(), b"ab");
+}
+
+#[tokio::test]
+async fn truncated_final_batch_item_fails_after_early_handler_return() {
+  let (mut client, server) = duplex(64 * 1024);
+  let (reader, writer) = split(server);
+  let mut store = failure_store(UploadBehavior::Ignore, DownloadBehavior::Read);
+  let server = serve(reader, writer, "test", &mut store);
+  let client = async move {
+    handshake::client(&mut client).await.unwrap();
+    send_multiple_upload(&mut client, &[
+      ("first", 3, b"abc"),
+      ("last", 4, b"def"),
+    ])
+    .await;
+    assert!(matches!(
+      read_message(&mut client).await.unwrap(),
+      Message::Error(_)
+    ));
+    assert_next_request_aligned(&mut client).await;
+  };
+  let (result, ()) = tokio::join!(server, client);
+  result.unwrap();
+}
+
+#[tokio::test]
+async fn rejected_uploads_drain_payload_and_remaining_batch_items() {
+  let (mut client, server) = duplex(64 * 1024);
+  let (reader, writer) = split(server);
+  let mut store = failure_store(UploadBehavior::Fail, DownloadBehavior::Read);
+  let server = serve(reader, writer, "test", &mut store);
+  let client = async move {
+    handshake::client(&mut client).await.unwrap();
+    send_single_upload(&mut client, 3, b"abc").await;
+    assert!(matches!(
+      read_message(&mut client).await.unwrap(),
+      Message::Error(_)
+    ));
+    assert_next_request_aligned(&mut client).await;
+    send_multiple_upload(&mut client, &[
+      ("first", 3, b"abc"),
+      ("last", 3, b"def"),
+    ])
+    .await;
+    assert!(matches!(
+      read_message(&mut client).await.unwrap(),
+      Message::Error(_)
+    ));
+    assert_next_request_aligned(&mut client).await;
+  };
+  let (result, ()) = tokio::join!(server, client);
+  result.unwrap();
+}
+
+#[tokio::test]
+async fn empty_or_failed_nar_response_preserves_next_request() {
+  for download in [
+    DownloadBehavior::Empty,
+    DownloadBehavior::EmptyWrite,
+    DownloadBehavior::FailBefore,
+  ] {
+    let (mut client, server) = duplex(64 * 1024);
+    let (reader, writer) = split(server);
+    let mut store = failure_store(UploadBehavior::Read, download);
+    let server = serve(reader, writer, "test", &mut store);
+    let client = async move {
+      handshake::client(&mut client).await.unwrap();
+      write_u64(&mut client, op::NAR_FROM_PATH).await.unwrap();
+      write_bytes(&mut client, "present").await.unwrap();
+      assert!(matches!(
+        read_message(&mut client).await.unwrap(),
+        Message::Error(_)
+      ));
+      assert_next_request_aligned(&mut client).await;
+    };
+    let (result, ()) = tokio::join!(server, client);
+    result.unwrap();
+  }
+}
+
+#[tokio::test]
+async fn failed_partial_nar_ends_connection_without_error_trailer() {
+  let (mut client, server) = duplex(64 * 1024);
+  let (reader, writer) = split(server);
+  let mut store =
+    failure_store(UploadBehavior::Read, DownloadBehavior::FailAfter);
+  let server = serve(reader, writer, "test", &mut store);
+  let client = async move {
+    handshake::client(&mut client).await.unwrap();
+    write_u64(&mut client, op::NAR_FROM_PATH).await.unwrap();
+    write_bytes(&mut client, "present").await.unwrap();
+    assert_eq!(read_message(&mut client).await.unwrap(), Message::Last);
+    let mut payload = Vec::new();
+    client.read_to_end(&mut payload).await.unwrap();
+    assert_eq!(payload, vec![42; 16 * 1024]);
+  };
+  let (result, ()) = tokio::join!(server, client);
+  assert!(matches!(result, Err(Error::Aborted(_))));
+}
+
+#[tokio::test]
+async fn only_eof_before_an_opcode_is_a_clean_disconnect() {
+  for bytes in 0..8 {
+    let (mut client, server) = duplex(64 * 1024);
+    let (reader, writer) = split(server);
+    let mut store = Store::default();
+    let server = serve(reader, writer, "test", &mut store);
+    let client = async move {
+      handshake::client(&mut client).await.unwrap();
+      client
+        .write_all(&op::IS_VALID_PATH.to_le_bytes()[..bytes])
+        .await
+        .unwrap();
+      client.shutdown().await.unwrap();
+    };
+    let (result, ()) = tokio::join!(server, client);
+    if bytes == 0 {
+      result.unwrap();
+    } else {
+      assert!(
+        matches!(result, Err(Error::Io(e)) if e.kind() == io::ErrorKind::UnexpectedEof)
+      );
+    }
+  }
+}
+
+#[tokio::test]
+async fn unread_valid_uploads_are_drained_before_next_request() {
+  let (mut client, server) = duplex(64 * 1024);
+  let (reader, writer) = split(server);
+  let mut store = failure_store(UploadBehavior::Ignore, DownloadBehavior::Read);
+  let server = serve(reader, writer, "test", &mut store);
+  let client = async move {
+    handshake::client(&mut client).await.unwrap();
+    send_single_upload(&mut client, 3, b"abc").await;
+    assert_eq!(read_message(&mut client).await.unwrap(), Message::Last);
+    assert_next_request_aligned(&mut client).await;
+    send_multiple_upload(&mut client, &[
+      ("first", 3, b"abc"),
+      ("last", 3, b"def"),
+    ])
+    .await;
+    assert_eq!(read_message(&mut client).await.unwrap(), Message::Last);
+    assert_next_request_aligned(&mut client).await;
+  };
+  let (result, ()) = tokio::join!(server, client);
+  result.unwrap();
+}
+
+#[tokio::test]
+async fn fatal_upload_error_is_not_downgraded_by_truncation() {
+  let (mut client, server) = duplex(64 * 1024);
+  let (reader, writer) = split(server);
+  let mut store = failure_store(UploadBehavior::Fatal, DownloadBehavior::Read);
+  let server = serve(reader, writer, "test", &mut store);
+  let client = async move {
+    handshake::client(&mut client).await.unwrap();
+    send_single_upload(&mut client, 4, b"abc").await;
+    assert_eq!(
+      read_message(&mut client).await.unwrap(),
+      Message::Error("fatal upload".into())
+    );
+    client.shutdown().await.unwrap();
+    let mut trailing = Vec::new();
+    client.read_to_end(&mut trailing).await.unwrap();
+    assert!(trailing.is_empty());
+  };
+  let (result, ()) = tokio::join!(server, client);
+  assert!(
+    matches!(result, Err(Error::Aborted(message)) if message == "fatal upload")
+  );
 }

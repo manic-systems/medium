@@ -106,15 +106,19 @@ pub struct NarOut<'a> {
 }
 
 impl NarOut<'_> {
-  /// Send the next part of the NAR.
+  /// Send the next part of the NAR. Empty chunks are ignored.
   ///
   /// # Errors
   ///
-  /// Fails if the client connection fails.
+  /// Fails if the client connection fails. Once a nonempty write is attempted,
+  /// errors end the connection because the response may already be on the wire.
   pub async fn write(&mut self, chunk: &[u8]) -> io::Result<()> {
+    if chunk.is_empty() {
+      return Ok(());
+    }
     if !self.started {
-      write_message(self.w, &Message::Last).await?;
       self.started = true;
+      write_message(self.w, &Message::Last).await?;
     }
     self.w.write_all(chunk).await
   }
@@ -229,15 +233,17 @@ pub trait Handler {
     log: &mut Logger<'_>,
   ) -> Result<BuildResult, OpError>;
 
-  /// Stream a NAR. Errors after the first write end the connection.
+  /// Stream a NAR. Success without any nonempty writes fails the operation.
+  /// Errors after a nonempty write is attempted end the connection.
   async fn nar_from_path(
     &mut self,
     path: String,
     out: &mut NarOut<'_>,
   ) -> Result<(), OpError>;
 
-  /// Store a NAR whose metadata the client already knows. Also drives each
-  /// item of `AddMultipleToStore`.
+  /// Store a NAR whose metadata the client already knows. `nar` is capped at
+  /// `info.nar_size` bytes, unread bytes are drained, and the size is checked.
+  /// Also drives each item of `AddMultipleToStore`.
   async fn add_to_store_nar(
     &mut self,
     path: String,
@@ -343,11 +349,10 @@ where
     .await?;
 
   loop {
-    let opcode = match read_u64(&mut reader).await {
-      Ok(n) => n,
-      Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
-      Err(e) => return Err(e.into()),
-    };
+    if reader.fill_buf().await?.is_empty() {
+      return Ok(());
+    }
+    let opcode = read_u64(&mut reader).await?;
     let outcome = match run_op(opcode, &mut reader, &mut writer, handler).await
     {
       Ok(outcome) => outcome,
