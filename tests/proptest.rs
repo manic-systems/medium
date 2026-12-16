@@ -1,13 +1,15 @@
-use std::collections::BTreeMap;
-
-use medium::{BasicDerivation, ClientSettings, DerivationOutput, DerivedPath};
+use medium::{
+  BasicDerivation,
+  ClientSettings,
+  DerivationOutput,
+  DerivedPath,
+  Outputs,
+};
 use proptest::prelude::*;
+use tokio::runtime::Builder;
 
 fn block_on<F: Future>(fut: F) -> F::Output {
-  tokio::runtime::Builder::new_current_thread()
-    .build()
-    .unwrap()
-    .block_on(fut)
+  Builder::new_current_thread().build().unwrap().block_on(fut)
 }
 
 fn opaque() -> impl Strategy<Value = DerivedPath> {
@@ -21,13 +23,13 @@ fn built() -> impl Strategy<Value = DerivedPath> {
     drv.prop_map(|drv| {
       DerivedPath::Built {
         drv,
-        outputs: medium::Outputs::All,
+        outputs: Outputs::All,
       }
     }),
     (drv, names).prop_map(|(drv, names)| {
       DerivedPath::Built {
         drv,
-        outputs: medium::Outputs::Names(names),
+        outputs: Outputs::Names(names),
       }
     }),
   ]
@@ -50,20 +52,33 @@ fn client_settings() -> impl Strategy<Value = ClientSettings> {
     any::<bool>(),
     prop::collection::vec((".*", ".*"), 0..8),
   )
-    .prop_map(|t| {
-      ClientSettings {
-        keep_failed:     t.0,
-        keep_going:      t.1,
-        try_fallback:    t.2,
-        verbosity:       t.3,
-        max_build_jobs:  t.4,
-        max_silent_time: t.5,
-        verbose_build:   t.6,
-        build_cores:     t.7,
-        use_substitutes: t.8,
-        overrides:       t.9,
-      }
-    })
+    .prop_map(
+      |(
+        keep_failed,
+        keep_going,
+        try_fallback,
+        verbosity,
+        max_build_jobs,
+        max_silent_time,
+        verbose_build,
+        build_cores,
+        use_substitutes,
+        overrides,
+      )| {
+        ClientSettings {
+          keep_failed,
+          keep_going,
+          try_fallback,
+          verbosity,
+          max_build_jobs,
+          max_silent_time,
+          verbose_build,
+          build_cores,
+          use_substitutes,
+          overrides,
+        }
+      },
+    )
 }
 
 fn derivation_output() -> impl Strategy<Value = DerivationOutput> {
@@ -93,7 +108,7 @@ fn basic_derivation() -> impl Strategy<Value = BasicDerivation> {
         platform,
         builder,
         args,
-        env: env.into_iter().collect::<BTreeMap<_, _>>(),
+        env: env.into_iter().collect(),
       }
     })
 }
