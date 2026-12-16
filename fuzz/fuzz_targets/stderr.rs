@@ -1,5 +1,4 @@
-//! Reading stderr messages from a daemon never panics, and every message
-//! read encodes back to the bytes it came from.
+//! Parsed stderr messages retain their values when encoded and read again.
 
 #![no_main]
 

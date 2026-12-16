@@ -1,20 +1,17 @@
 //! The Nix worker protocol, server and client.
 //!
-//! The worker protocol is the wire protocol a Nix client speaks to a
-//! `nix-daemon` over a Unix socket (or any byte stream): a handshake that
-//! negotiates a version, then a sequence of operations, each a request, a
-//! stream of stderr-channel progress messages, and a reply. medium implements
-//! protocol 1.35 (magic `0x123`) on both sides, async over [`tokio`].
+//! A Nix client uses the worker protocol to talk to `nix-daemon` over a Unix
+//! socket or another byte stream. After a version handshake, each operation
+//! consists of a request, stderr progress messages, and a reply. This crate
+//! implements protocol 1.35 (`0x123`) over [`tokio`].
 //!
-//! - [`serve`] drives a [`Handler`]: it decodes ops, checks build modes, drains
-//!   leftover stream payloads and encodes replies, so a handler only implements
-//!   store behaviour. Required [`Handler`] methods cover the core of a store;
-//!   the rest default to empty or no-op replies, so a partial store still
-//!   speaks the full protocol.
-//! - [`Client`] talks to a real `nix-daemon` or any peer speaking the protocol.
+//! [`serve`] decodes requests, checks build modes, drains stream payloads, and
+//! encodes replies. A [`Handler`] implements store operations. Optional methods
+//! default to empty or no-op replies for stores that do not support them.
+//! [`Client`] connects to a daemon or another worker protocol server.
 //!
-//! Wire primitives live in [`wire`]; store paths and content addressing come
-//! from [`hallmark`]. NAR copying ([`nar::copy`]) is streaming.
+//! [`wire`] provides the wire encoding, [`hallmark`] provides store paths and
+//! content addressing, and [`nar::copy`] copies a NAR without buffering it.
 //!
 //! # Server
 //!
@@ -83,36 +80,9 @@ pub mod stderr;
 mod types;
 pub mod wire;
 
-pub use client::Client;
-pub use error::Error;
-pub use framed::{FramedReader, copy_framed, write_framed};
+pub use client::*;
+pub use error::*;
+pub use framed::*;
 pub use handshake::{ServerHello, Trust};
-pub use server::{
-  AddToStore,
-  Handler,
-  Missing,
-  NarOut,
-  OpError,
-  Root,
-  Source,
-  serve,
-};
-pub use types::{
-  BasicDerivation,
-  BuildMode,
-  BuildResult,
-  BuildStatus,
-  ClientSettings,
-  DerivationOutput,
-  DerivedPath,
-  GcAction,
-  GcOptions,
-  GcResult,
-  KeyedBuildResult,
-  OutputKind,
-  Outputs,
-  PathInfo,
-  hex_encode,
-  op,
-  parse_nar_hash,
-};
+pub use server::*;
+pub use types::*;

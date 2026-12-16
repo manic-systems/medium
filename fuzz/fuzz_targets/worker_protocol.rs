@@ -18,14 +18,12 @@ use medium::{
   Source,
   stderr::Logger,
 };
-use tokio::io::AsyncReadExt;
+use tokio::io::{copy, sink};
 
 struct Accept;
 
 async fn drain(source: &mut Source<'_>) -> Result<(), OpError> {
-  let mut sink = Vec::new();
-  source
-    .read_to_end(&mut sink)
+  copy(source, &mut sink())
     .await
     .map(drop)
     .map_err(|e| OpError::Failed(e.to_string()))

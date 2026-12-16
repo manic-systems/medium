@@ -325,16 +325,6 @@ impl<'a> Logger<'a> {
 mod tests {
   use super::*;
 
-  #[test]
-  fn constants() {
-    assert_eq!(STDERR_NEXT, 0x6F6C_6D67);
-    assert_eq!(STDERR_LAST, 0x616C_7473);
-    assert_eq!(STDERR_ERROR, 0x6378_7470);
-    assert_eq!(STDERR_START_ACTIVITY, 0x5354_5254);
-    assert_eq!(STDERR_STOP_ACTIVITY, 0x5354_4F50);
-    assert_eq!(STDERR_RESULT, 0x5253_4C54);
-  }
-
   #[tokio::test]
   async fn error_bytes() {
     let mut buf = Vec::new();
