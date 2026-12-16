@@ -80,7 +80,8 @@ pub enum Message {
     /// Typed fields carrying the result.
     fields: Vec<Field>,
   },
-  /// The op failed with this message. Ends the reply.
+  /// The op failed with this message, followed by its trace lines. Ends the
+  /// reply.
   Error(String),
   /// The op succeeded and its result follows. Ends the stderr messages.
   Last,
@@ -213,7 +214,7 @@ where
       let _type = read_string_lossy(r).await?;
       let _level = read_u64(r).await?;
       let _name = read_string_lossy(r).await?;
-      let message = read_string_lossy(r).await?;
+      let mut message = read_string_lossy(r).await?;
       if read_u64(r).await? != 0 {
         return Err(invalid("error with a position is not supported"));
       }
@@ -222,7 +223,8 @@ where
         if read_u64(r).await? != 0 {
           return Err(invalid("trace with a position is not supported"));
         }
-        read_string_lossy(r).await?;
+        message.push('\n');
+        message.push_str(&read_string_lossy(r).await?);
       }
       Message::Error(message)
     },
