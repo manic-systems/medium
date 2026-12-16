@@ -267,11 +267,23 @@ impl PathInfo {
   where
     W: AsyncWrite + Unpin + ?Sized,
   {
+    self.write_with_nar_size(w, self.nar_size).await
+  }
+
+  /// Write metadata with a measured NAR size without changing this value.
+  pub(crate) async fn write_with_nar_size<W>(
+    &self,
+    w: &mut W,
+    nar_size: u64,
+  ) -> io::Result<()>
+  where
+    W: AsyncWrite + Unpin + ?Sized,
+  {
     write_bytes(w, self.deriver.as_deref().unwrap_or_default()).await?;
     write_bytes(w, hex_encode(&self.nar_hash)).await?;
     write_strings(w, &self.references).await?;
     write_u64(w, self.registration_time).await?;
-    write_u64(w, self.nar_size).await?;
+    write_u64(w, nar_size).await?;
     write_bool(w, self.ultimate).await?;
     write_strings(w, &self.sigs).await?;
     write_bytes(w, self.ca.as_deref().unwrap_or_default()).await

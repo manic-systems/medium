@@ -1,5 +1,7 @@
 //! A worker protocol client, for talking to a nix-daemon or a remote store.
 
+use std::io;
+
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufStream};
 
 use crate::{
@@ -14,7 +16,7 @@ use crate::{
   GcResult,
   KeyedBuildResult,
   PathInfo,
-  framed::{copy_framed, write_framed},
+  framed::{copy_framed, write_framed, write_frames},
   handshake::{self, ServerHello, Trust},
   nar,
   op,
@@ -29,7 +31,6 @@ use crate::{
     read_u64,
     write_bool,
     write_bytes,
-    write_count,
     write_strings,
     write_u64,
   },
@@ -668,24 +669,43 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     items: &[(String, PathInfo, Vec<u8>)],
     check_sigs: bool,
   ) -> Result<(), Error> {
-    let mut payload = Vec::new();
-    write_count(&mut payload, items.len()).await?;
-    for (path, info, nar) in items {
-      let mut info = info.clone();
-      info.nar_size = nar.len() as u64;
-      write_bytes(&mut payload, path).await?;
-      info.write(&mut payload).await?;
-      payload.extend_from_slice(nar);
-    }
     self
       .run(op::ADD_MULTIPLE_TO_STORE, async |this| {
         write_bool(&mut this.stream, false).await?; // repair
         write_bool(&mut this.stream, !check_sigs).await?;
-        write_framed(&mut this.stream, &payload, DUMP_CHUNK).await?;
+        write_frames(
+          &mut this.stream,
+          &(items.len() as u64).to_le_bytes(),
+          DUMP_CHUNK,
+        )
+        .await?;
+        let mut metadata = Vec::new();
+        for (path, info, nar) in items {
+          write_upload(&mut this.stream, &mut metadata, path, info, nar)
+            .await?;
+        }
+        write_u64(&mut this.stream, 0).await?;
         this.finish_quietly().await
       })
       .await
   }
+}
+
+async fn write_upload<W>(
+  w: &mut W,
+  metadata: &mut Vec<u8>,
+  path: &str,
+  info: &PathInfo,
+  nar: &[u8],
+) -> io::Result<()>
+where
+  W: AsyncWrite + Unpin,
+{
+  metadata.clear();
+  write_bytes(metadata, path).await?;
+  info.write_with_nar_size(metadata, nar.len() as u64).await?;
+  write_frames(w, metadata, DUMP_CHUNK).await?;
+  write_frames(w, nar, DUMP_CHUNK).await
 }
 
 #[cfg(test)]

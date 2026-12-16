@@ -111,11 +111,23 @@ pub async fn write_framed<W>(
 where
   W: AsyncWrite + Unpin + ?Sized,
 {
+  write_frames(w, data, chunk).await?;
+  w.write_u64_le(0).await
+}
+
+pub(crate) async fn write_frames<W>(
+  w: &mut W,
+  data: &[u8],
+  chunk: usize,
+) -> io::Result<()>
+where
+  W: AsyncWrite + Unpin + ?Sized,
+{
   for part in data.chunks(chunk.max(1)) {
     w.write_u64_le(part.len() as u64).await?;
     w.write_all(part).await?;
   }
-  w.write_u64_le(0).await
+  Ok(())
 }
 
 /// Stream `r` as framed chunks of at most `chunk` bytes, ending with a zero
