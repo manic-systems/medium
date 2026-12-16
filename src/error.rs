@@ -7,7 +7,7 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum Error {
   /// An underlying I/O error.
-  #[error("{0}")]
+  #[error(transparent)]
   Io(#[from] io::Error),
   /// The peer sent something that is not valid worker protocol.
   #[error("protocol error: {0}")]
