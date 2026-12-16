@@ -6,7 +6,7 @@
 
 use hallmark::{
   nixbase32,
-  store_path::{self, StorePathRef, build_ca_path},
+  store_path::{ContentAddressed, StorePath},
 };
 use thiserror::Error;
 
@@ -63,14 +63,6 @@ impl Method {
     }
   }
 
-  const fn hallmark(self) -> store_path::Method {
-    match self {
-      Self::Text => store_path::Method::Text,
-      Self::Flat => store_path::Method::Flat,
-      Self::Recursive => store_path::Method::Recursive,
-    }
-  }
-
   /// The store path for a dump whose SHA-256 is `digest`.
   ///
   /// # Errors
@@ -83,19 +75,37 @@ impl Method {
     digest: &[u8; 32],
     references: &[String],
   ) -> Result<String, CaError> {
-    let mut refs = Vec::with_capacity(references.len());
-    for r in references {
-      StorePathRef::from_absolute_path(r).map_err(|e| {
-        CaError(format!("medium: invalid reference '{r}': {e:?}"))
-      })?;
-      refs.push(r.as_str());
-    }
-    if self == Self::Flat && !refs.is_empty() {
-      return Err(CaError(
-        "medium: flat content-addressed paths cannot have references".into(),
-      ));
-    }
-    build_ca_path(self.hallmark(), digest, name, &refs, false)
+    let refs = references
+      .iter()
+      .map(|r| {
+        r.parse::<StorePath>().map_err(|e| {
+          CaError(format!("medium: invalid reference '{r}': {e:?}"))
+        })
+      })
+      .collect::<Result<Vec<StorePath>, CaError>>()?;
+    let addressed = match self {
+      Self::Text => {
+        ContentAddressed::Text {
+          sha256:     *digest,
+          references: &refs,
+        }
+      },
+      Self::Flat if !refs.is_empty() => {
+        return Err(CaError(
+          "medium: flat content-addressed paths cannot have references".into(),
+        ));
+      },
+      Self::Flat => ContentAddressed::Flat { sha256: *digest },
+      Self::Recursive => {
+        ContentAddressed::Recursive {
+          sha256:     *digest,
+          references: &refs,
+          self_ref:   false,
+        }
+      },
+    };
+    addressed
+      .store_path(name)
       .map(|p| p.as_str().to_owned())
       .map_err(|e| {
         CaError(format!("medium: invalid store path name '{name}': {e:?}"))
@@ -172,6 +182,6 @@ mod tests {
   #[test]
   fn recursive_path_is_valid() {
     let path = Method::Recursive.store_path("x", &[0; 32], &[]).unwrap();
-    assert!(store_path::StorePath::validate(&path).is_ok());
+    assert!(path.parse::<StorePath>().is_ok());
   }
 }

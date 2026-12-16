@@ -8,13 +8,13 @@ rust-version = "1.95.0"
 version      = "1.0.0"
 
 [dependencies]
-hallmark  = { path = "../hallmark", version = "1.0" }
+hallmark  = { version = "1.1.0", default-features = false, features = [ "store_path" ] }
 thiserror = "2.0.17"
-tokio     = { version = "1.53.1", features = [ "io-util", "macros", "net", "rt" ] }
+tokio     = { version = "1.53.1", features = [ "io-util", "macros" ] }
 
 [dev-dependencies]
 proptest = "1.5.0"
-tokio    = { version = "1.53.1", features = [ "macros", "rt" ] }
+tokio    = { version = "1.53.1", features = [ "macros", "net", "rt" ] }
 
 [lints.clippy]
 pedantic = "warn"
