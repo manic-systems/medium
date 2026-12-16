@@ -94,6 +94,7 @@ speaks the full protocol.
 | `AddIndirectRoot` (12)          | default no-op          |                                |
 | `FindRoots` (14)                | default `[]`           | returns `Root` pairs           |
 | `SetOptions` (19)               | default ignore         |                                |
+| `CollectGarbage` (20)           | -                      | client only                    |
 | `QueryPathInfo` (26)            | required               |                                |
 | `QueryPathFromHashPart` (29)    | default `None`         |                                |
 | `QueryValidPaths` (31)          | required               |                                |
@@ -109,6 +110,7 @@ speaks the full protocol.
 | `QueryRealisation` (43)         | default `[]`           | realisation JSON               |
 | `AddMultipleToStore` (44)       | via `add_to_store_nar` | framed                         |
 | `BuildPathsWithResults` (46)    | via `build_paths`      | per-target `KeyedBuildResult`  |
+| `AddPermRoot` (47)              | -                      | client only, trusted           |
 
 <!--markdownlint-enable MD013-->
 
@@ -116,9 +118,8 @@ Realisation ops carry the full realisation as JSON. medium always negotiates
 protocol 1.31 or newer, so bare output paths never appear on the wire.
 
 Ops that need a full local store are not exposed, since medium is a protocol
-crate rather than a store: garbage collection beyond roots (`CollectGarbage`),
-store maintenance (`OptimiseStore`, `VerifyStore`), substituter info
-(`QuerySubstitutablePathInfo(s)`), `AddBuildLog`, `AddPermRoot`,
+crate rather than a store: store maintenance (`OptimiseStore`, `VerifyStore`),
+substituter info (`QuerySubstitutablePathInfo(s)`), `AddBuildLog`,
 `QueryAllValidPaths`, and the ops Nix itself marks obsolete (`AddTextToStore`,
 `ExportPath`/`ImportPaths`, `QueryDeriver`, `QueryDerivationOutputs`/`-Names`,
 `HasSubstitutes` and so on). A handler can build any of these on the primitives

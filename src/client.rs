@@ -8,6 +8,9 @@ use crate::{
   ClientSettings,
   DerivedPath,
   Error,
+  GcAction,
+  GcOptions,
+  GcResult,
   KeyedBuildResult,
   PathInfo,
   framed::write_framed,
@@ -520,6 +523,65 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
           });
         }
         Ok(roots)
+      })
+      .await
+  }
+
+  /// `CollectGarbage`. Use `async move` for `on_message` if the future must be
+  /// `Send`.
+  ///
+  /// # Errors
+  ///
+  /// Fails on I/O errors and daemon errors.
+  pub async fn collect_garbage(
+    &mut self,
+    options: &GcOptions,
+    mut on_message: impl AsyncFnMut(Message),
+  ) -> Result<GcResult, Error> {
+    let (action, paths) = match &options.action {
+      GcAction::ReturnLive => (0, &[][..]),
+      GcAction::ReturnDead => (1, &[][..]),
+      GcAction::DeleteDead => (2, &[][..]),
+      GcAction::DeleteSpecific(paths) => (3, paths.as_slice()),
+    };
+    self
+      .run(op::COLLECT_GARBAGE, async |this| {
+        write_u64(&mut this.stream, action).await?;
+        write_strings(&mut this.stream, paths).await?;
+        write_bool(&mut this.stream, false).await?; // ignoreLiveness
+        write_u64(&mut this.stream, options.max_freed.unwrap_or(u64::MAX))
+          .await?;
+        for _ in 0..3 {
+          write_u64(&mut this.stream, 0).await?; // obsolete
+        }
+        this.finish(&mut on_message).await?;
+        let paths = read_strings(&mut this.stream).await?;
+        let bytes_freed = read_u64(&mut this.stream).await?;
+        read_u64(&mut this.stream).await?; // obsolete
+        Ok(GcResult { paths, bytes_freed })
+      })
+      .await
+  }
+
+  /// Point `gc_root` at `store_path` and register it as a permanent GC root.
+  ///
+  /// Returns the absolutised link path. Relative paths resolve against the
+  /// daemon's working directory. Requires a trusted connection.
+  ///
+  /// # Errors
+  ///
+  /// Fails on I/O errors and daemon errors.
+  pub async fn add_perm_root(
+    &mut self,
+    store_path: &str,
+    gc_root: &str,
+  ) -> Result<String, Error> {
+    self
+      .run(op::ADD_PERM_ROOT, async |this| {
+        write_bytes(&mut this.stream, store_path).await?;
+        write_bytes(&mut this.stream, gc_root).await?;
+        this.finish_quietly().await?;
+        Ok(read_string(&mut this.stream).await?)
       })
       .await
   }

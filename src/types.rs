@@ -50,6 +50,8 @@ pub mod op {
   pub const FIND_ROOTS: u64 = 14;
   /// `SetOptions`: send the client's build settings.
   pub const SET_OPTIONS: u64 = 19;
+  /// `CollectGarbage`, list or delete store paths.
+  pub const COLLECT_GARBAGE: u64 = 20;
   /// `QueryPathInfo`: metadata of a valid path.
   pub const QUERY_PATH_INFO: u64 = 26;
   /// `QueryPathFromHashPart`: the path whose hash part matches.
@@ -80,6 +82,8 @@ pub mod op {
   pub const ADD_MULTIPLE_TO_STORE: u64 = 44;
   /// `BuildPathsWithResults`: realise targets, replying per target.
   pub const BUILD_PATHS_WITH_RESULTS: u64 = 46;
+  /// `AddPermRoot`, create a permanent GC root symlink.
+  pub const ADD_PERM_ROOT: u64 = 47;
 }
 
 /// [`BuildResult`] status values, matching `BuildResult::Status` of Nix.
@@ -712,6 +716,37 @@ impl ClientSettings {
     )
     .await
   }
+}
+
+/// What `CollectGarbage` does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GcAction {
+  /// List the live paths.
+  ReturnLive,
+  /// List the dead paths.
+  ReturnDead,
+  /// Delete every dead path.
+  DeleteDead,
+  /// Delete these paths, failing if any is still live.
+  DeleteSpecific(Vec<String>),
+}
+
+/// Arguments of `CollectGarbage`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GcOptions {
+  /// Collection mode.
+  pub action:    GcAction,
+  /// Byte limit before stopping deletion, or `None` for no limit.
+  pub max_freed: Option<u64>,
+}
+
+/// Result of `CollectGarbage`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GcResult {
+  /// Paths listed or deleted.
+  pub paths:       Vec<String>,
+  /// Bytes freed.
+  pub bytes_freed: u64,
 }
 
 /// Parse a SHA-256 NAR hash as Nix prints it: base16 or nix32, bare or after
