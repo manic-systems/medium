@@ -74,22 +74,22 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
   }
 
   /// Flush the request, then read stderr messages up to `STDERR_LAST`.
-  async fn finish(
+  async fn finish<F: AsyncFnMut(Message)>(
     &mut self,
-    on_message: &mut dyn FnMut(Message),
+    on_message: &mut F,
   ) -> Result<(), Error> {
     self.stream.flush().await?;
     loop {
       match read_message(&mut self.stream).await? {
         Message::Last => return Ok(()),
         Message::Error(message) => return Err(Error::Daemon(message)),
-        message => on_message(message),
+        message => on_message(message).await,
       }
     }
   }
 
   async fn finish_quietly(&mut self) -> Result<(), Error> {
-    self.finish(&mut |_| {}).await
+    self.finish(&mut async |_| {}).await
   }
 
   /// `IsValidPath`.
@@ -228,7 +228,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     Ok((path, info))
   }
 
-  /// `BuildPaths`.
+  /// `BuildPaths`. Use `async move` for `on_message` if the future must be
+  /// `Send`.
   ///
   /// # Errors
   ///
@@ -237,12 +238,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     &mut self,
     targets: &[DerivedPath],
     mode: u64,
-    on_message: &mut dyn FnMut(Message),
+    mut on_message: impl AsyncFnMut(Message),
   ) -> Result<(), Error> {
     self.start(op::BUILD_PATHS).await?;
     DerivedPath::write_list(targets, &mut self.stream).await?;
     write_u64(&mut self.stream, mode).await?;
-    self.finish(on_message).await?;
+    self.finish(&mut on_message).await?;
     read_u64(&mut self.stream).await?;
     Ok(())
   }
@@ -265,7 +266,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     Ok(Some(PathInfo::read(&mut self.stream).await?))
   }
 
-  /// `BuildDerivation`.
+  /// `BuildDerivation`. Use `async move` for `on_message` if the future must be
+  /// `Send`.
   ///
   /// # Errors
   ///
@@ -276,13 +278,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     drv_path: &str,
     drv: &BasicDerivation,
     mode: u64,
-    on_message: &mut dyn FnMut(Message),
+    mut on_message: impl AsyncFnMut(Message),
   ) -> Result<BuildResult, Error> {
     self.start(op::BUILD_DERIVATION).await?;
     write_bytes(&mut self.stream, drv_path).await?;
     drv.write(&mut self.stream).await?;
     write_u64(&mut self.stream, mode).await?;
-    self.finish(on_message).await?;
+    self.finish(&mut on_message).await?;
     Ok(BuildResult::read(&mut self.stream).await?)
   }
 
@@ -307,7 +309,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     Ok(())
   }
 
-  /// `BuildPathsWithResults`, returning one result per target in order.
+  /// `BuildPathsWithResults`, returning one result per target in order. Use
+  /// `async move` for `on_message` if the future must be `Send`.
   ///
   /// # Errors
   ///
@@ -317,12 +320,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     &mut self,
     targets: &[DerivedPath],
     mode: u64,
-    on_message: &mut dyn FnMut(Message),
+    mut on_message: impl AsyncFnMut(Message),
   ) -> Result<Vec<KeyedBuildResult>, Error> {
     self.start(op::BUILD_PATHS_WITH_RESULTS).await?;
     DerivedPath::write_list(targets, &mut self.stream).await?;
     write_u64(&mut self.stream, mode).await?;
-    self.finish(on_message).await?;
+    self.finish(&mut on_message).await?;
     let n = read_count(&mut self.stream).await?;
     let mut results = Vec::with_capacity(n.min(1024));
     for _ in 0..n {

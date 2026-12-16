@@ -303,7 +303,7 @@ async fn handshake_and_ops() {
     assert!(client.is_valid_path(multi_path).await.unwrap());
 
     let results = client
-      .build_paths_with_results(&targets, 0, &mut |_| {})
+      .build_paths_with_results(&targets, 0, async |_| {})
       .await
       .unwrap();
     assert_eq!(results.len(), 1);
