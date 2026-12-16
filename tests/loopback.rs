@@ -194,8 +194,8 @@ impl Handler for Store {
   async fn query_derivation_output_map(
     &mut self,
     drv_path: String,
-  ) -> Result<Vec<(String, String)>, OpError> {
-    Ok(vec![("out".into(), drv_path)])
+  ) -> Result<Vec<(String, Option<String>)>, OpError> {
+    Ok(vec![("out".into(), Some(drv_path))])
   }
 
   async fn build_paths(

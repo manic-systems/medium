@@ -227,7 +227,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
       .await
   }
 
-  /// `QueryDerivationOutputMap`.
+  /// `QueryDerivationOutputMap`, returning `None` for unresolved outputs.
   ///
   /// # Errors
   ///
@@ -235,7 +235,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
   pub async fn query_derivation_output_map(
     &mut self,
     drv_path: &str,
-  ) -> Result<Vec<(String, String)>, Error> {
+  ) -> Result<Vec<(String, Option<String>)>, Error> {
     self
       .run(op::QUERY_DERIVATION_OUTPUT_MAP, async |this| {
         write_bytes(&mut this.stream, drv_path).await?;
@@ -244,6 +244,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
           read_string_map(&mut this.stream)
             .await?
             .into_iter()
+            .map(|(name, path)| (name, Some(path).filter(|p| !p.is_empty())))
             .collect(),
         )
       })

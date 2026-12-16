@@ -38,7 +38,7 @@
 //! #   async fn nar_from_path(&mut self, _: String, _: &mut NarOut<'_>) -> Result<(), OpError> { Err(OpError::failed("no nar")) }
 //! #   async fn add_to_store_nar(&mut self, _: String, _: PathInfo, _: &mut Source<'_>) -> Result<(), OpError> { Ok(()) }
 //! #   async fn query_missing(&mut self, t: Vec<DerivedPath>) -> Result<Missing, OpError> { Ok(Missing::default()) }
-//! #   async fn query_derivation_output_map(&mut self, d: String) -> Result<Vec<(String, String)>, OpError> { Ok(vec![("out".into(), d)]) }
+//! #   async fn query_derivation_output_map(&mut self, d: String) -> Result<Vec<(String, Option<String>)>, OpError> { Ok(vec![("out".into(), Some(d))]) }
 //! #   async fn build_paths(&mut self, _: Vec<DerivedPath>, _: &mut Logger<'_>) -> Result<Vec<KeyedBuildResult>, OpError> { Ok(Vec::new()) }
 //! }
 //!

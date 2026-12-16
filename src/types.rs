@@ -218,8 +218,8 @@ pub fn hex_encode(bytes: &[u8]) -> String {
 /// Metadata of a valid store path, without the path itself.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PathInfo {
-  /// Full deriver path, empty if unknown.
-  pub deriver:           String,
+  /// Full deriver path, if known.
+  pub deriver:           Option<String>,
   /// SHA-256 of the NAR serialisation.
   pub nar_hash:          [u8; 32],
   /// Store paths this path refers to, possibly including itself.
@@ -232,8 +232,8 @@ pub struct PathInfo {
   pub ultimate:          bool,
   /// Signatures over the path's fingerprint.
   pub sigs:              Vec<String>,
-  /// Content address, empty if none.
-  pub ca:                String,
+  /// Content address, if the path is content-addressed.
+  pub ca:                Option<String>,
 }
 
 impl PathInfo {
@@ -244,7 +244,7 @@ impl PathInfo {
   where
     R: AsyncRead + Unpin + ?Sized,
   {
-    let deriver = read_string(r).await?;
+    let deriver = Some(read_string(r).await?).filter(|d| !d.is_empty());
     let hash = read_string(r).await?;
     let nar_hash = parse_nar_hash(&hash)
       .ok_or_else(|| invalid(format!("invalid NAR hash {hash:?}")))?;
@@ -256,7 +256,7 @@ impl PathInfo {
       nar_size: read_u64(r).await?,
       ultimate: read_bool(r).await?,
       sigs: read_strings(r).await?,
-      ca: read_string(r).await?,
+      ca: Some(read_string(r).await?).filter(|ca| !ca.is_empty()),
     })
   }
 
@@ -267,14 +267,14 @@ impl PathInfo {
   where
     W: AsyncWrite + Unpin + ?Sized,
   {
-    write_bytes(w, &self.deriver).await?;
+    write_bytes(w, self.deriver.as_deref().unwrap_or_default()).await?;
     write_bytes(w, hex_encode(&self.nar_hash)).await?;
     write_strings(w, &self.references).await?;
     write_u64(w, self.registration_time).await?;
     write_u64(w, self.nar_size).await?;
     write_bool(w, self.ultimate).await?;
     write_strings(w, &self.sigs).await?;
-    write_bytes(w, &self.ca).await
+    write_bytes(w, self.ca.as_deref().unwrap_or_default()).await
   }
 }
 
@@ -982,14 +982,14 @@ mod tests {
   #[tokio::test]
   async fn path_info_round_trip() {
     let info = PathInfo {
-      deriver:           "/nix/store/zzz-foo.drv".into(),
+      deriver:           Some("/nix/store/zzz-foo.drv".into()),
       nar_hash:          [7; 32],
       references:        vec!["/nix/store/xxx-foo".into()],
       registration_time: 42,
       nar_size:          1234,
       ultimate:          true,
       sigs:              vec!["cache.nixos.org-1:abc".into()],
-      ca:                String::new(),
+      ca:                None,
     };
     let mut buf = Vec::new();
     info.write(&mut buf).await.unwrap();

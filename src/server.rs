@@ -247,11 +247,11 @@ pub trait Handler {
     targets: Vec<DerivedPath>,
   ) -> Result<Missing, OpError>;
 
-  /// Output names to paths of a derivation.
+  /// Output names to store paths, or `None` for unresolved outputs.
   async fn query_derivation_output_map(
     &mut self,
     drv_path: String,
-  ) -> Result<Vec<(String, String)>, OpError>;
+  ) -> Result<Vec<(String, Option<String>)>, OpError>;
 
   /// Realisations of the content-addressed derivation output `id`, each the
   /// realisation's JSON serialisation. The default returns none.
@@ -300,7 +300,7 @@ enum Reply {
   PathInfo(Option<PathInfo>),
   ValidPathInfo(String, PathInfo),
   Missing(Missing),
-  OutputMap(Vec<(String, String)>),
+  OutputMap(Vec<(String, Option<String>)>),
   BuildResult(BuildResult),
   KeyedBuildResults(Vec<KeyedBuildResult>),
   /// The handler streamed the result itself.
@@ -711,8 +711,13 @@ where
       write_u64(w, missing.nar_size).await
     },
     Reply::OutputMap(outputs) => {
-      write_string_map(w, outputs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .await
+      write_string_map(
+        w,
+        outputs
+          .iter()
+          .map(|(k, v)| (k.as_str(), v.as_deref().unwrap_or_default())),
+      )
+      .await
     },
     Reply::BuildResult(result) => result.write(w).await,
     Reply::KeyedBuildResults(results) => {
