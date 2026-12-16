@@ -119,7 +119,7 @@ proptest! {
       let mut slice = buf.as_slice();
       let back = ClientSettings::read(&mut slice).await.unwrap();
       assert_eq!(back, settings);
-      assert!(slice.is_empty());
+      assert_eq!(slice, b"");
     });
   }
 
