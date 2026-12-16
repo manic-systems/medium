@@ -6,6 +6,12 @@ license      = "EUPL-1.2"
 repository   = "https://github.com/manic-systems/medium"
 rust-version = "1.95.0"
 version      = "1.0.0"
+include      = [
+  "LICENSE",
+  "README.md",
+  "src/**",
+  "tests/**",
+]
 
 [workspace]
 members  = [ "." ]

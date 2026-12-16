@@ -98,7 +98,7 @@ speaks the full protocol.
 | `QueryPathInfo` (26)            | required               |                                |
 | `QueryPathFromHashPart` (29)    | default `None`         |                                |
 | `QueryValidPaths` (31)          | required               |                                |
-| `QuerySubstitutablePaths` (32)  | -                      | client only                    |
+| `QuerySubstitutablePaths` (32)  | default `[]`           |                                |
 | `QueryValidDerivers` (33)       | default `[]`           |                                |
 | `BuildDerivation` (36)          | required               |                                |
 | `AddSignatures` (37)            | default no-op          |                                |
