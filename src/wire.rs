@@ -101,6 +101,21 @@ where
   String::from_utf8(read_bytes(r).await?).map_err(|e| invalid(e.to_string()))
 }
 
+/// Like [`read_string`], replacing invalid UTF-8 with U+FFFD.
+///
+/// # Errors
+///
+/// As [`read_bytes`].
+pub async fn read_string_lossy<R>(r: &mut R) -> io::Result<String>
+where
+  R: AsyncRead + Unpin + ?Sized,
+{
+  Ok(match String::from_utf8(read_bytes(r).await?) {
+    Ok(s) => s,
+    Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+  })
+}
+
 /// Read a collection count, rejecting counts above [`MAX_COUNT`].
 ///
 /// # Errors

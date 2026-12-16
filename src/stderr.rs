@@ -7,7 +7,7 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use crate::wire::{
   invalid,
   read_count,
-  read_string,
+  read_string_lossy,
   read_u64,
   write_bytes,
   write_u64,
@@ -115,7 +115,7 @@ where
   for _ in 0..n {
     fields.push(match read_u64(r).await? {
       0 => Field::Int(read_u64(r).await?),
-      1 => Field::String(read_string(r).await?),
+      1 => Field::String(read_string_lossy(r).await?),
       tag => return Err(invalid(format!("unknown field type {tag}"))),
     });
   }
@@ -186,13 +186,13 @@ where
   R: AsyncRead + Unpin + ?Sized,
 {
   Ok(match read_u64(r).await? {
-    STDERR_NEXT => Message::Next(read_string(r).await?),
+    STDERR_NEXT => Message::Next(read_string_lossy(r).await?),
     STDERR_START_ACTIVITY => {
       Message::StartActivity {
         id:     read_u64(r).await?,
         level:  read_u64(r).await?,
         kind:   read_u64(r).await?,
-        text:   read_string(r).await?,
+        text:   read_string_lossy(r).await?,
         fields: read_fields(r).await?,
         parent: read_u64(r).await?,
       }
@@ -210,10 +210,10 @@ where
       }
     },
     STDERR_ERROR => {
-      let _type = read_string(r).await?;
+      let _type = read_string_lossy(r).await?;
       let _level = read_u64(r).await?;
-      let _name = read_string(r).await?;
-      let message = read_string(r).await?;
+      let _name = read_string_lossy(r).await?;
+      let message = read_string_lossy(r).await?;
       if read_u64(r).await? != 0 {
         return Err(invalid("error with a position is not supported"));
       }
@@ -222,7 +222,7 @@ where
         if read_u64(r).await? != 0 {
           return Err(invalid("trace with a position is not supported"));
         }
-        read_string(r).await?;
+        read_string_lossy(r).await?;
       }
       Message::Error(message)
     },
