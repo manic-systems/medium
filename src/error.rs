@@ -18,6 +18,9 @@ pub enum Error {
   /// The daemon reported an error for an op.
   #[error("{0}")]
   Daemon(String),
+  /// Connection out of sync after an earlier op failed partway.
+  #[error("the connection is out of sync after an earlier op failed")]
+  Poisoned,
   /// An op failed in a way that ends the session.
   #[error("{0}")]
   Aborted(String),

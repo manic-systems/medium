@@ -33,9 +33,16 @@ use crate::{
 const DUMP_CHUNK: usize = 64 << 10;
 
 /// One connection to a nix-daemon.
+///
+/// Mid-op I/O or protocol errors poison the connection, causing later ops to
+/// return [`Error::Poisoned`] without touching the wire. [`Error::Daemon`]
+/// after work starts leaves the session usable. Rejections before work starts
+/// (bad arguments, untrusted privileged ops) make Nix send the error twice and
+/// close the stream.
 pub struct Client<S> {
-  stream: BufStream<S>,
-  hello:  ServerHello,
+  stream:   BufStream<S>,
+  hello:    ServerHello,
+  poisoned: bool,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
@@ -47,7 +54,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
   pub async fn connect(stream: S) -> Result<Self, Error> {
     let mut stream = BufStream::new(stream);
     let hello = handshake::client(&mut stream).await?;
-    Ok(Self { stream, hello })
+    Ok(Self {
+      stream,
+      hello,
+      poisoned: false,
+    })
   }
 
   /// The version string the daemon reported.
@@ -68,9 +79,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     self.hello.trust
   }
 
-  async fn start(&mut self, opcode: u64) -> Result<(), Error> {
+  async fn run<T>(
+    &mut self,
+    opcode: u64,
+    body: impl AsyncFnOnce(&mut Self) -> Result<T, Error>,
+  ) -> Result<T, Error> {
+    if self.poisoned {
+      return Err(Error::Poisoned);
+    }
+    self.poisoned = true;
     write_u64(&mut self.stream, opcode).await?;
-    Ok(())
+    let result = body(self).await;
+    self.poisoned = !matches!(result, Ok(_) | Err(Error::Daemon(_)));
+    result
   }
 
   /// Flush the request, then read stderr messages up to `STDERR_LAST`.
@@ -98,10 +119,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
   ///
   /// Fails on I/O errors and daemon errors.
   pub async fn is_valid_path(&mut self, path: &str) -> Result<bool, Error> {
-    self.start(op::IS_VALID_PATH).await?;
-    write_bytes(&mut self.stream, path).await?;
-    self.finish_quietly().await?;
-    Ok(read_u64(&mut self.stream).await? != 0)
+    self
+      .run(op::IS_VALID_PATH, async |this| {
+        write_bytes(&mut this.stream, path).await?;
+        this.finish_quietly().await?;
+        Ok(read_u64(&mut this.stream).await? != 0)
+      })
+      .await
   }
 
   /// `SetOptions`.
@@ -113,9 +137,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     &mut self,
     settings: &ClientSettings,
   ) -> Result<(), Error> {
-    self.start(op::SET_OPTIONS).await?;
-    settings.write(&mut self.stream).await?;
-    self.finish_quietly().await
+    self
+      .run(op::SET_OPTIONS, async |this| {
+        settings.write(&mut this.stream).await?;
+        this.finish_quietly().await
+      })
+      .await
   }
 
   /// `EnsurePath`.
@@ -124,11 +151,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
   ///
   /// Fails on I/O errors and daemon errors.
   pub async fn ensure_path(&mut self, path: &str) -> Result<(), Error> {
-    self.start(op::ENSURE_PATH).await?;
-    write_bytes(&mut self.stream, path).await?;
-    self.finish_quietly().await?;
-    read_u64(&mut self.stream).await?;
-    Ok(())
+    self
+      .run(op::ENSURE_PATH, async |this| {
+        write_bytes(&mut this.stream, path).await?;
+        this.finish_quietly().await?;
+        read_u64(&mut this.stream).await?;
+        Ok(())
+      })
+      .await
   }
 
   /// `QueryValidPaths`.
@@ -141,11 +171,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     paths: &[String],
     substitute: bool,
   ) -> Result<Vec<String>, Error> {
-    self.start(op::QUERY_VALID_PATHS).await?;
-    write_strings(&mut self.stream, paths).await?;
-    write_bool(&mut self.stream, substitute).await?;
-    self.finish_quietly().await?;
-    Ok(read_strings(&mut self.stream).await?)
+    self
+      .run(op::QUERY_VALID_PATHS, async |this| {
+        write_strings(&mut this.stream, paths).await?;
+        write_bool(&mut this.stream, substitute).await?;
+        this.finish_quietly().await?;
+        Ok(read_strings(&mut this.stream).await?)
+      })
+      .await
   }
 
   /// `QuerySubstitutablePaths`.
@@ -157,10 +190,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     &mut self,
     paths: &[String],
   ) -> Result<Vec<String>, Error> {
-    self.start(op::QUERY_SUBSTITUTABLE_PATHS).await?;
-    write_strings(&mut self.stream, paths).await?;
-    self.finish_quietly().await?;
-    Ok(read_strings(&mut self.stream).await?)
+    self
+      .run(op::QUERY_SUBSTITUTABLE_PATHS, async |this| {
+        write_strings(&mut this.stream, paths).await?;
+        this.finish_quietly().await?;
+        Ok(read_strings(&mut this.stream).await?)
+      })
+      .await
   }
 
   /// `QueryMissing`.
@@ -172,16 +208,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     &mut self,
     targets: &[DerivedPath],
   ) -> Result<Missing, Error> {
-    self.start(op::QUERY_MISSING).await?;
-    DerivedPath::write_list(targets, &mut self.stream).await?;
-    self.finish_quietly().await?;
-    Ok(Missing {
-      will_build:      read_strings(&mut self.stream).await?,
-      will_substitute: read_strings(&mut self.stream).await?,
-      unknown:         read_strings(&mut self.stream).await?,
-      download_size:   read_u64(&mut self.stream).await?,
-      nar_size:        read_u64(&mut self.stream).await?,
-    })
+    self
+      .run(op::QUERY_MISSING, async |this| {
+        DerivedPath::write_list(targets, &mut this.stream).await?;
+        this.finish_quietly().await?;
+        Ok(Missing {
+          will_build:      read_strings(&mut this.stream).await?,
+          will_substitute: read_strings(&mut this.stream).await?,
+          unknown:         read_strings(&mut this.stream).await?,
+          download_size:   read_u64(&mut this.stream).await?,
+          nar_size:        read_u64(&mut this.stream).await?,
+        })
+      })
+      .await
   }
 
   /// `QueryDerivationOutputMap`.
@@ -193,15 +232,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     &mut self,
     drv_path: &str,
   ) -> Result<Vec<(String, String)>, Error> {
-    self.start(op::QUERY_DERIVATION_OUTPUT_MAP).await?;
-    write_bytes(&mut self.stream, drv_path).await?;
-    self.finish_quietly().await?;
-    Ok(
-      read_string_map(&mut self.stream)
-        .await?
-        .into_iter()
-        .collect(),
-    )
+    self
+      .run(op::QUERY_DERIVATION_OUTPUT_MAP, async |this| {
+        write_bytes(&mut this.stream, drv_path).await?;
+        this.finish_quietly().await?;
+        Ok(
+          read_string_map(&mut this.stream)
+            .await?
+            .into_iter()
+            .collect(),
+        )
+      })
+      .await
   }
 
   /// `AddToStore`, sending `dump` as the framed content-addressed payload.
@@ -216,16 +258,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     references: &[String],
     dump: &[u8],
   ) -> Result<(String, PathInfo), Error> {
-    self.start(op::ADD_TO_STORE).await?;
-    write_bytes(&mut self.stream, name).await?;
-    write_bytes(&mut self.stream, method).await?;
-    write_strings(&mut self.stream, references).await?;
-    write_bool(&mut self.stream, false).await?; // repair
-    write_framed(&mut self.stream, dump, DUMP_CHUNK).await?;
-    self.finish_quietly().await?;
-    let path = read_string(&mut self.stream).await?;
-    let info = PathInfo::read(&mut self.stream).await?;
-    Ok((path, info))
+    self
+      .run(op::ADD_TO_STORE, async |this| {
+        write_bytes(&mut this.stream, name).await?;
+        write_bytes(&mut this.stream, method).await?;
+        write_strings(&mut this.stream, references).await?;
+        write_bool(&mut this.stream, false).await?; // repair
+        write_framed(&mut this.stream, dump, DUMP_CHUNK).await?;
+        this.finish_quietly().await?;
+        let path = read_string(&mut this.stream).await?;
+        let info = PathInfo::read(&mut this.stream).await?;
+        Ok((path, info))
+      })
+      .await
   }
 
   /// `BuildPaths`. Use `async move` for `on_message` if the future must be
@@ -240,12 +285,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     mode: u64,
     mut on_message: impl AsyncFnMut(Message),
   ) -> Result<(), Error> {
-    self.start(op::BUILD_PATHS).await?;
-    DerivedPath::write_list(targets, &mut self.stream).await?;
-    write_u64(&mut self.stream, mode).await?;
-    self.finish(&mut on_message).await?;
-    read_u64(&mut self.stream).await?;
-    Ok(())
+    self
+      .run(op::BUILD_PATHS, async |this| {
+        DerivedPath::write_list(targets, &mut this.stream).await?;
+        write_u64(&mut this.stream, mode).await?;
+        this.finish(&mut on_message).await?;
+        read_u64(&mut this.stream).await?;
+        Ok(())
+      })
+      .await
   }
 
   /// `QueryPathInfo`.
@@ -257,13 +305,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     &mut self,
     path: &str,
   ) -> Result<Option<PathInfo>, Error> {
-    self.start(op::QUERY_PATH_INFO).await?;
-    write_bytes(&mut self.stream, path).await?;
-    self.finish_quietly().await?;
-    if read_u64(&mut self.stream).await? == 0 {
-      return Ok(None);
-    }
-    Ok(Some(PathInfo::read(&mut self.stream).await?))
+    self
+      .run(op::QUERY_PATH_INFO, async |this| {
+        write_bytes(&mut this.stream, path).await?;
+        this.finish_quietly().await?;
+        if read_u64(&mut this.stream).await? == 0 {
+          return Ok(None);
+        }
+        Ok(Some(PathInfo::read(&mut this.stream).await?))
+      })
+      .await
   }
 
   /// `BuildDerivation`. Use `async move` for `on_message` if the future must be
@@ -280,12 +331,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     mode: u64,
     mut on_message: impl AsyncFnMut(Message),
   ) -> Result<BuildResult, Error> {
-    self.start(op::BUILD_DERIVATION).await?;
-    write_bytes(&mut self.stream, drv_path).await?;
-    drv.write(&mut self.stream).await?;
-    write_u64(&mut self.stream, mode).await?;
-    self.finish(&mut on_message).await?;
-    Ok(BuildResult::read(&mut self.stream).await?)
+    self
+      .run(op::BUILD_DERIVATION, async |this| {
+        write_bytes(&mut this.stream, drv_path).await?;
+        drv.write(&mut this.stream).await?;
+        write_u64(&mut this.stream, mode).await?;
+        this.finish(&mut on_message).await?;
+        Ok(BuildResult::read(&mut this.stream).await?)
+      })
+      .await
   }
 
   /// `NarFromPath`, copying the NAR into `out`.
@@ -301,12 +355,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
   where
     W: AsyncWrite + Unpin + ?Sized,
   {
-    self.start(op::NAR_FROM_PATH).await?;
-    write_bytes(&mut self.stream, path).await?;
-    self.finish_quietly().await?;
-    nar::copy(&mut self.stream, out).await?;
-    out.flush().await?;
-    Ok(())
+    self
+      .run(op::NAR_FROM_PATH, async |this| {
+        write_bytes(&mut this.stream, path).await?;
+        this.finish_quietly().await?;
+        nar::copy(&mut this.stream, out).await?;
+        out.flush().await?;
+        Ok(())
+      })
+      .await
   }
 
   /// `BuildPathsWithResults`, returning one result per target in order. Use
@@ -322,16 +379,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     mode: u64,
     mut on_message: impl AsyncFnMut(Message),
   ) -> Result<Vec<KeyedBuildResult>, Error> {
-    self.start(op::BUILD_PATHS_WITH_RESULTS).await?;
-    DerivedPath::write_list(targets, &mut self.stream).await?;
-    write_u64(&mut self.stream, mode).await?;
-    self.finish(&mut on_message).await?;
-    let n = read_count(&mut self.stream).await?;
-    let mut results = Vec::with_capacity(n.min(1024));
-    for _ in 0..n {
-      results.push(KeyedBuildResult::read(&mut self.stream).await?);
-    }
-    Ok(results)
+    self
+      .run(op::BUILD_PATHS_WITH_RESULTS, async |this| {
+        DerivedPath::write_list(targets, &mut this.stream).await?;
+        write_u64(&mut this.stream, mode).await?;
+        this.finish(&mut on_message).await?;
+        let n = read_count(&mut this.stream).await?;
+        let mut results = Vec::with_capacity(n.min(1024));
+        for _ in 0..n {
+          results.push(KeyedBuildResult::read(&mut this.stream).await?);
+        }
+        Ok(results)
+      })
+      .await
   }
 
   /// `QueryReferrers`: paths that directly reference `path`.
@@ -343,10 +403,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     &mut self,
     path: &str,
   ) -> Result<Vec<String>, Error> {
-    self.start(op::QUERY_REFERRERS).await?;
-    write_bytes(&mut self.stream, path).await?;
-    self.finish_quietly().await?;
-    Ok(read_strings(&mut self.stream).await?)
+    self
+      .run(op::QUERY_REFERRERS, async |this| {
+        write_bytes(&mut this.stream, path).await?;
+        this.finish_quietly().await?;
+        Ok(read_strings(&mut this.stream).await?)
+      })
+      .await
   }
 
   /// `QueryValidDerivers`: derivations known to produce `path`.
@@ -358,10 +421,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     &mut self,
     path: &str,
   ) -> Result<Vec<String>, Error> {
-    self.start(op::QUERY_VALID_DERIVERS).await?;
-    write_bytes(&mut self.stream, path).await?;
-    self.finish_quietly().await?;
-    Ok(read_strings(&mut self.stream).await?)
+    self
+      .run(op::QUERY_VALID_DERIVERS, async |this| {
+        write_bytes(&mut this.stream, path).await?;
+        this.finish_quietly().await?;
+        Ok(read_strings(&mut this.stream).await?)
+      })
+      .await
   }
 
   /// `QueryPathFromHashPart`: the valid path whose hash part is `hash_part`.
@@ -373,11 +439,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     &mut self,
     hash_part: &str,
   ) -> Result<Option<String>, Error> {
-    self.start(op::QUERY_PATH_FROM_HASH_PART).await?;
-    write_bytes(&mut self.stream, hash_part).await?;
-    self.finish_quietly().await?;
-    let path = read_string(&mut self.stream).await?;
-    Ok((!path.is_empty()).then_some(path))
+    self
+      .run(op::QUERY_PATH_FROM_HASH_PART, async |this| {
+        write_bytes(&mut this.stream, hash_part).await?;
+        this.finish_quietly().await?;
+        let path = read_string(&mut this.stream).await?;
+        Ok((!path.is_empty()).then_some(path))
+      })
+      .await
   }
 
   /// `AddSignatures`: attach `sigs` to the valid path `path`.
@@ -390,12 +459,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     path: &str,
     sigs: &[String],
   ) -> Result<(), Error> {
-    self.start(op::ADD_SIGNATURES).await?;
-    write_bytes(&mut self.stream, path).await?;
-    write_strings(&mut self.stream, sigs).await?;
-    self.finish_quietly().await?;
-    read_u64(&mut self.stream).await?;
-    Ok(())
+    self
+      .run(op::ADD_SIGNATURES, async |this| {
+        write_bytes(&mut this.stream, path).await?;
+        write_strings(&mut this.stream, sigs).await?;
+        this.finish_quietly().await?;
+        read_u64(&mut this.stream).await?;
+        Ok(())
+      })
+      .await
   }
 
   /// `AddTempRoot`: protect `path` from garbage collection for this session.
@@ -404,11 +476,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
   ///
   /// Fails on I/O errors and daemon errors.
   pub async fn add_temp_root(&mut self, path: &str) -> Result<(), Error> {
-    self.start(op::ADD_TEMP_ROOT).await?;
-    write_bytes(&mut self.stream, path).await?;
-    self.finish_quietly().await?;
-    read_u64(&mut self.stream).await?;
-    Ok(())
+    self
+      .run(op::ADD_TEMP_ROOT, async |this| {
+        write_bytes(&mut this.stream, path).await?;
+        this.finish_quietly().await?;
+        read_u64(&mut this.stream).await?;
+        Ok(())
+      })
+      .await
   }
 
   /// `AddIndirectRoot`: register an indirect garbage-collector root.
@@ -417,11 +492,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
   ///
   /// Fails on I/O errors and daemon errors.
   pub async fn add_indirect_root(&mut self, path: &str) -> Result<(), Error> {
-    self.start(op::ADD_INDIRECT_ROOT).await?;
-    write_bytes(&mut self.stream, path).await?;
-    self.finish_quietly().await?;
-    read_u64(&mut self.stream).await?;
-    Ok(())
+    self
+      .run(op::ADD_INDIRECT_ROOT, async |this| {
+        write_bytes(&mut this.stream, path).await?;
+        this.finish_quietly().await?;
+        read_u64(&mut this.stream).await?;
+        Ok(())
+      })
+      .await
   }
 
   /// `FindRoots`: list the garbage-collector roots as `(link, target)` pairs.
@@ -430,17 +508,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
   ///
   /// Fails on I/O errors and daemon errors.
   pub async fn find_roots(&mut self) -> Result<Vec<Root>, Error> {
-    self.start(op::FIND_ROOTS).await?;
-    self.finish_quietly().await?;
-    let n = read_count(&mut self.stream).await?;
-    let mut roots = Vec::with_capacity(n.min(1024));
-    for _ in 0..n {
-      roots.push(Root {
-        link:   read_string(&mut self.stream).await?,
-        target: read_string(&mut self.stream).await?,
-      });
-    }
-    Ok(roots)
+    self
+      .run(op::FIND_ROOTS, async |this| {
+        this.finish_quietly().await?;
+        let n = read_count(&mut this.stream).await?;
+        let mut roots = Vec::with_capacity(n.min(1024));
+        for _ in 0..n {
+          roots.push(Root {
+            link:   read_string(&mut this.stream).await?,
+            target: read_string(&mut this.stream).await?,
+          });
+        }
+        Ok(roots)
+      })
+      .await
   }
 
   /// `QueryRealisation`: realisations of the derivation output `id`, each the
@@ -455,10 +536,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     &mut self,
     id: &str,
   ) -> Result<Vec<String>, Error> {
-    self.start(op::QUERY_REALISATION).await?;
-    write_bytes(&mut self.stream, id).await?;
-    self.finish_quietly().await?;
-    Ok(read_strings(&mut self.stream).await?)
+    self
+      .run(op::QUERY_REALISATION, async |this| {
+        write_bytes(&mut this.stream, id).await?;
+        this.finish_quietly().await?;
+        Ok(read_strings(&mut this.stream).await?)
+      })
+      .await
   }
 
   /// `RegisterDrvOutput`: record a realisation, given as its JSON
@@ -471,9 +555,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     &mut self,
     realisation: &str,
   ) -> Result<(), Error> {
-    self.start(op::REGISTER_DRV_OUTPUT).await?;
-    write_bytes(&mut self.stream, realisation).await?;
-    self.finish_quietly().await
+    self
+      .run(op::REGISTER_DRV_OUTPUT, async |this| {
+        write_bytes(&mut this.stream, realisation).await?;
+        this.finish_quietly().await
+      })
+      .await
   }
 
   /// `AddToStoreNar`: add a path whose metadata is already known, streaming
@@ -492,13 +579,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
   ) -> Result<(), Error> {
     let mut info = info.clone();
     info.nar_size = nar.len() as u64;
-    self.start(op::ADD_TO_STORE_NAR).await?;
-    write_bytes(&mut self.stream, path).await?;
-    info.write(&mut self.stream).await?;
-    write_bool(&mut self.stream, false).await?; // repair
-    write_bool(&mut self.stream, !check_sigs).await?;
-    write_framed(&mut self.stream, nar, DUMP_CHUNK).await?;
-    self.finish_quietly().await
+    self
+      .run(op::ADD_TO_STORE_NAR, async |this| {
+        write_bytes(&mut this.stream, path).await?;
+        info.write(&mut this.stream).await?;
+        write_bool(&mut this.stream, false).await?; // repair
+        write_bool(&mut this.stream, !check_sigs).await?;
+        write_framed(&mut this.stream, nar, DUMP_CHUNK).await?;
+        this.finish_quietly().await
+      })
+      .await
   }
 
   /// `AddMultipleToStore`: add several paths from one framed stream. Each
@@ -522,10 +612,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
       info.write(&mut payload).await?;
       payload.extend_from_slice(nar);
     }
-    self.start(op::ADD_MULTIPLE_TO_STORE).await?;
-    write_bool(&mut self.stream, false).await?; // repair
-    write_bool(&mut self.stream, !check_sigs).await?;
-    write_framed(&mut self.stream, &payload, DUMP_CHUNK).await?;
-    self.finish_quietly().await
+    self
+      .run(op::ADD_MULTIPLE_TO_STORE, async |this| {
+        write_bool(&mut this.stream, false).await?; // repair
+        write_bool(&mut this.stream, !check_sigs).await?;
+        write_framed(&mut this.stream, &payload, DUMP_CHUNK).await?;
+        this.finish_quietly().await
+      })
+      .await
   }
 }
