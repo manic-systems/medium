@@ -21,6 +21,7 @@ use crate::{
   server::{Missing, Root},
   stderr::{Message, read_message},
   wire::{
+    read_bool,
     read_count,
     read_string,
     read_string_map,
@@ -127,7 +128,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
       .run(op::IS_VALID_PATH, async |this| {
         write_bytes(&mut this.stream, path).await?;
         this.finish_quietly().await?;
-        Ok(read_u64(&mut this.stream).await? != 0)
+        Ok(read_bool(&mut this.stream).await?)
       })
       .await
   }
@@ -314,7 +315,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
       .run(op::QUERY_PATH_INFO, async |this| {
         write_bytes(&mut this.stream, path).await?;
         this.finish_quietly().await?;
-        if read_u64(&mut this.stream).await? == 0 {
+        if !read_bool(&mut this.stream).await? {
           return Ok(None);
         }
         Ok(Some(PathInfo::read(&mut this.stream).await?))
@@ -684,5 +685,51 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         this.finish_quietly().await
       })
       .await
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use std::io;
+
+  use tokio::io::join;
+
+  use super::*;
+  use crate::{
+    handshake::{PROTOCOL_VERSION, WORKER_MAGIC_2},
+    stderr::write_message,
+  };
+
+  #[tokio::test]
+  async fn invalid_boolean_replies_are_rejected() {
+    let mut reply = Vec::new();
+    write_u64(&mut reply, WORKER_MAGIC_2).await.unwrap();
+    write_u64(&mut reply, PROTOCOL_VERSION).await.unwrap();
+    write_bytes(&mut reply, "test daemon").await.unwrap();
+    write_u64(&mut reply, 1).await.unwrap();
+    write_message(&mut reply, &Message::Last).await.unwrap();
+    write_message(&mut reply, &Message::Last).await.unwrap();
+    write_u64(&mut reply, 2).await.unwrap();
+    PathInfo::default().write(&mut reply).await.unwrap();
+
+    let mut sent = Vec::new();
+    let mut client = Client::connect(join(reply.as_slice(), &mut sent))
+      .await
+      .unwrap();
+    let Error::Io(error) = client.is_valid_path("path").await.unwrap_err()
+    else {
+      panic!("expected a wire decoding error");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+
+    let mut sent = Vec::new();
+    let mut client = Client::connect(join(reply.as_slice(), &mut sent))
+      .await
+      .unwrap();
+    let Error::Io(error) = client.query_path_info("path").await.unwrap_err()
+    else {
+      panic!("expected a wire decoding error");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
   }
 }
