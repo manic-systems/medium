@@ -192,6 +192,15 @@ pub trait Handler {
     substitute: bool,
   ) -> Result<Vec<String>, OpError>;
 
+  /// Filter `paths` to those available from a substituter. The default
+  /// returns none.
+  async fn query_substitutable_paths(
+    &mut self,
+    _paths: Vec<String>,
+  ) -> Result<Vec<String>, OpError> {
+    Ok(Vec::new())
+  }
+
   /// Paths that directly reference `path`. The default returns none.
   async fn query_referrers(
     &mut self,
@@ -530,6 +539,13 @@ where
       let substitute = read_bool(reader).await?;
       outcome(
         handler.query_valid_paths(paths, substitute).await,
+        Reply::Strings,
+      )
+    },
+    op::QUERY_SUBSTITUTABLE_PATHS => {
+      let paths = read_strings(reader).await?;
+      outcome(
+        handler.query_substitutable_paths(paths).await,
         Reply::Strings,
       )
     },
