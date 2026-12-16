@@ -855,13 +855,8 @@ fn hex_decode(s: &str) -> Option<[u8; 32]> {
   Some(out)
 }
 
-/// Decode standard base64 that must represent exactly 32 bytes, rejecting any
-/// other length so SRI hashes of the wrong size are not accepted.
-#[allow(
-  clippy::cast_possible_truncation,
-  reason = "each cast extracts one byte of a decoded 24-bit group"
-)]
-fn base64_decode_32(s: &str) -> Option<[u8; 32]> {
+/// Decode a canonical, padded SHA-256 SRI digest without allocating.
+fn base64_decode_32(encoded: &str) -> Option<[u8; 32]> {
   fn value(c: u8) -> Option<u8> {
     Some(match c {
       b'A'..=b'Z' => c - b'A',
@@ -873,34 +868,35 @@ fn base64_decode_32(s: &str) -> Option<[u8; 32]> {
     })
   }
 
-  let bytes = s.as_bytes();
-  if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
+  let bytes: &[u8; 44] = encoded.as_bytes().try_into().ok()?;
+  if bytes[43] != b'=' {
     return None;
   }
-  let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
-  for chunk in bytes.chunks(4) {
-    let mut word = 0u32;
-    let mut pad = 0u8;
-    for &c in chunk {
-      word <<= 6;
-      if c == b'=' {
-        pad += 1;
-      } else {
-        if pad > 0 {
-          return None;
-        }
-        word |= u32::from(value(c)?);
-      }
-    }
-    out.push((word >> 16) as u8);
-    if pad < 2 {
-      out.push((word >> 8) as u8);
-    }
-    if pad < 1 {
-      out.push(word as u8);
-    }
+
+  let mut out = [0; 32];
+  for (input, output) in bytes[..40]
+    .as_chunks::<4>()
+    .0
+    .iter()
+    .zip(out[..30].as_chunks_mut::<3>().0)
+  {
+    let [Some(a), Some(b), Some(c), Some(d)] = input.map(value) else {
+      return None;
+    };
+    output.copy_from_slice(&[a << 2 | b >> 4, b << 4 | c >> 2, c << 6 | d]);
   }
-  out.try_into().ok()
+
+  let [Some(a), Some(b), Some(c)] =
+    [bytes[40], bytes[41], bytes[42]].map(value)
+  else {
+    return None;
+  };
+  if c & 0b11 != 0 {
+    return None;
+  }
+  out[30] = a << 2 | b >> 4;
+  out[31] = b << 4 | c >> 2;
+  Some(out)
 }
 
 async fn read_u32<R>(r: &mut R) -> io::Result<u32>
@@ -946,9 +942,12 @@ mod tests {
     assert_eq!(parse_nar_hash(&hex), Some(digest));
     assert_eq!(parse_nar_hash(&format!("sha256:{hex}")), Some(digest));
     let nix32 = nixbase32::encode(&digest);
-    assert_eq!(nix32.len(), 52);
     assert_eq!(parse_nar_hash(&nix32), Some(digest));
     assert_eq!(parse_nar_hash(&format!("sha256:{nix32}")), Some(digest));
+    assert_eq!(
+      parse_nar_hash("sha256-n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg="),
+      Some(digest)
+    );
   }
 
   #[test]
@@ -957,6 +956,28 @@ mod tests {
     assert_eq!(parse_nar_hash(&sri), Some([0u8; 32]));
     assert_eq!(parse_nar_hash("sha256-AAAA"), None);
     assert_eq!(parse_nar_hash("not a hash"), None);
+  }
+
+  #[test]
+  fn nar_hash_sri_rejects_malformed_encoding() {
+    for digest in [
+      "A".repeat(43),
+      "A".repeat(44),
+      format!("{}==", "A".repeat(42)),
+      format!("AAA={}AAAA", "A".repeat(36)),
+      format!("===={}====", "A".repeat(40)),
+      format!("{}B=", "A".repeat(42)),
+      format!("{}C=", "A".repeat(42)),
+      format!("{}D=", "A".repeat(42)),
+      format!("{}_=", "A".repeat(42)),
+      format!("{} =", "A".repeat(42)),
+    ] {
+      assert_eq!(
+        parse_nar_hash(&format!("sha256-{digest}")),
+        None,
+        "{digest}"
+      );
+    }
   }
 
   #[tokio::test]
