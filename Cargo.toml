@@ -1,11 +1,11 @@
 [package]
 name         = "medium"
-description  = "Nix worker protocol server and client"
-edition      = "2024"
-license      = "EUPL-1.2"
-repository   = "https://github.com/manic-systems/medium"
-rust-version = "1.95.0"
 version      = "0.1.0"
+edition      = "2024"
+rust-version = "1.95.0"
+description  = "Nix worker protocol server and client"
+repository   = "https://github.com/manic-systems/medium"
+license      = "EUPL-1.2"
 include      = [
   "LICENSE",
   "README.md",
@@ -13,29 +13,29 @@ include      = [
   "tests/**",
 ]
 
+[dependencies]
+hallmark  = { workspace = true }
+thiserror = { workspace = true }
+tokio     = { workspace = true, features = [ "io-util", "macros" ] }
+
+[dev-dependencies]
+proptest = { workspace = true }
+tokio    = { workspace = true, features = [ "rt" ] }
+
+[target."cfg(unix)".dependencies]
+tokio = { workspace = true, features = [ "net" ] }
+
+[lints.clippy]
+absolute_paths = "warn"
+pedantic       = "warn"
+
 [workspace]
+resolver = "3"
 members  = [ "." ]
 exclude  = [ "fuzz" ]
-resolver = "3"
 
 [workspace.dependencies]
 hallmark  = { version = "1.1.0", default-features = false, features = [ "store_path" ] }
 proptest  = "1.12.0"
 thiserror = "2.0.21"
 tokio     = "1.54.1"
-
-[dependencies]
-hallmark  = { workspace = true }
-thiserror = { workspace = true }
-tokio     = { workspace = true, features = [ "io-util", "macros" ] }
-
-[target.'cfg(unix)'.dependencies]
-tokio = { workspace = true, features = [ "net" ] }
-
-[dev-dependencies]
-proptest = { workspace = true }
-tokio    = { workspace = true, features = [ "rt" ] }
-
-[lints.clippy]
-pedantic       = "warn"
-absolute_paths = "warn"

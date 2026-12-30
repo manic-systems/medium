@@ -1,16 +1,11 @@
 [package]
 name    = "medium-fuzz"
+version = "0.0.0"
 edition = "2024"
 publish = false
-version = "0.0.0"
 
 [package.metadata]
 cargo-fuzz = true
-
-[dependencies]
-libfuzzer-sys = "0.4.13"
-medium        = { path = ".." }
-tokio         = { version = "1.53.1", features = [ "io-util", "rt" ] }
 
 [[bin]]
 bench = false
@@ -32,5 +27,10 @@ doc   = false
 name  = "stderr"
 path  = "fuzz_targets/stderr.rs"
 test  = false
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+medium        = { path = ".." }
+tokio         = { version = "1.53.1", features = [ "io-util", "rt" ] }
 
 [workspace]
