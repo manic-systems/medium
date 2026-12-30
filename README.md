@@ -83,34 +83,34 @@ speaks the full protocol.
 
 <!--markdownlint-disable MD013-->
 
-| Op (number)                     | Handler                | Notes                          |
-| ------------------------------- | ---------------------- | ------------------------------ |
-| `IsValidPath` (1)               | required               |                                |
-| `QueryReferrers` (6)            | default `[]`           |                                |
-| `AddToStore` (7)                | required               | content-addressed dump         |
-| `BuildPaths` (9)                | via `build_paths`      | single success flag            |
-| `EnsurePath` (10)               | required               |                                |
-| `AddTempRoot` (11)              | default no-op          |                                |
-| `AddIndirectRoot` (12)          | default no-op          |                                |
-| `FindRoots` (14)                | default `[]`           | returns `Root` pairs           |
-| `SetOptions` (19)               | default ignore         |                                |
-| `CollectGarbage` (20)           | -                      | client only                    |
-| `QueryPathInfo` (26)            | required               |                                |
-| `QueryPathFromHashPart` (29)    | default `None`         |                                |
-| `QueryValidPaths` (31)          | required               |                                |
-| `QuerySubstitutablePaths` (32)  | default `[]`           |                                |
-| `QueryValidDerivers` (33)       | default `[]`           |                                |
-| `BuildDerivation` (36)          | required               |                                |
-| `AddSignatures` (37)            | default no-op          |                                |
-| `NarFromPath` (38)              | required               | streaming                      |
-| `AddToStoreNar` (39)            | required               | streaming, framed              |
-| `QueryMissing` (40)             | required               |                                |
-| `QueryDerivationOutputMap` (41) | required               |                                |
-| `RegisterDrvOutput` (42)        | default no-op          | realisation JSON               |
-| `QueryRealisation` (43)         | default `[]`           | realisation JSON               |
-| `AddMultipleToStore` (44)       | via `add_to_store_nar` | framed                         |
-| `BuildPathsWithResults` (46)    | via `build_paths`      | per-target `KeyedBuildResult`  |
-| `AddPermRoot` (47)              | -                      | client only, trusted           |
+| Op (number)                     | Handler                | Notes                         |
+| ------------------------------- | ---------------------- | ----------------------------- |
+| `IsValidPath` (1)               | required               |                               |
+| `QueryReferrers` (6)            | default `[]`           |                               |
+| `AddToStore` (7)                | required               | content-addressed dump        |
+| `BuildPaths` (9)                | via `build_paths`      | single success flag           |
+| `EnsurePath` (10)               | required               |                               |
+| `AddTempRoot` (11)              | default no-op          |                               |
+| `AddIndirectRoot` (12)          | default no-op          |                               |
+| `FindRoots` (14)                | default `[]`           | returns `Root` pairs          |
+| `SetOptions` (19)               | default ignore         |                               |
+| `CollectGarbage` (20)           | -                      | client only                   |
+| `QueryPathInfo` (26)            | required               |                               |
+| `QueryPathFromHashPart` (29)    | default `None`         |                               |
+| `QueryValidPaths` (31)          | required               |                               |
+| `QuerySubstitutablePaths` (32)  | default `[]`           |                               |
+| `QueryValidDerivers` (33)       | default `[]`           |                               |
+| `BuildDerivation` (36)          | required               |                               |
+| `AddSignatures` (37)            | default no-op          |                               |
+| `NarFromPath` (38)              | required               | streaming                     |
+| `AddToStoreNar` (39)            | required               | streaming, framed             |
+| `QueryMissing` (40)             | required               |                               |
+| `QueryDerivationOutputMap` (41) | required               |                               |
+| `RegisterDrvOutput` (42)        | default no-op          | realisation JSON              |
+| `QueryRealisation` (43)         | default `[]`           | realisation JSON              |
+| `AddMultipleToStore` (44)       | via `add_to_store_nar` | framed                        |
+| `BuildPathsWithResults` (46)    | via `build_paths`      | per-target `KeyedBuildResult` |
+| `AddPermRoot` (47)              | -                      | client only, trusted          |
 
 <!--markdownlint-enable MD013-->
 

@@ -34,6 +34,8 @@ pub const STDERR_RESULT: u64 = 0x5253_4C54;
 pub const ACT_BUILD: u64 = 105;
 /// Result type of one build log line.
 pub const RES_BUILD_LOG_LINE: u64 = 101;
+/// Result type of one post-build hook log line.
+pub const RES_POST_BUILD_LOG_LINE: u64 = 107;
 /// Log level used for build activities.
 pub const LVL_INFO: u64 = 3;
 

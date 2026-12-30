@@ -20,7 +20,7 @@ use medium::{
   handshake,
   op,
   serve,
-  stderr::{Logger, Message, read_message},
+  stderr::{Field, Logger, Message, RES_POST_BUILD_LOG_LINE, read_message},
   wire::{read_bool, write_bool, write_bytes, write_count, write_u64},
   write_framed,
 };
@@ -640,4 +640,394 @@ async fn fatal_upload_error_is_not_downgraded_by_truncation() {
   assert!(
     matches!(result, Err(Error::Aborted(message)) if message == "fatal upload")
   );
+}
+
+fn fail_all(
+  targets: Vec<DerivedPath>,
+  status: BuildStatus,
+  msg: &str,
+) -> Vec<medium::KeyedBuildResult> {
+  targets
+    .into_iter()
+    .map(|path| {
+      medium::KeyedBuildResult {
+        path,
+        result: BuildResult::failure(status, msg),
+      }
+    })
+    .collect()
+}
+
+enum BuildBehavior {
+  Success,
+  Fail { empty_msg: bool },
+  OmitTarget,
+  DaemonError,
+  PostBuildLogFail,
+  MultiTargetFail,
+}
+
+struct BuildStore {
+  behavior: BuildBehavior,
+}
+
+#[allow(
+  clippy::unused_async_trait_impl,
+  reason = "the test handler implements the async Handler trait"
+)]
+impl Handler for BuildStore {
+  async fn is_valid_path(&mut self, _: String) -> Result<bool, OpError> {
+    Ok(false)
+  }
+
+  async fn add_to_store(
+    &mut self,
+    r: AddToStore,
+    _: &mut Source<'_>,
+  ) -> Result<(String, PathInfo), OpError> {
+    Ok((r.name, PathInfo::default()))
+  }
+
+  async fn ensure_path(&mut self, _: String) -> Result<(), OpError> {
+    Ok(())
+  }
+
+  async fn query_path_info(
+    &mut self,
+    _: String,
+  ) -> Result<Option<PathInfo>, OpError> {
+    Ok(None)
+  }
+
+  async fn query_valid_paths(
+    &mut self,
+    _: Vec<String>,
+    _: bool,
+  ) -> Result<Vec<String>, OpError> {
+    Ok(Vec::new())
+  }
+
+  async fn build_derivation(
+    &mut self,
+    _: String,
+    _: BasicDerivation,
+    _: &mut Logger<'_>,
+  ) -> Result<BuildResult, OpError> {
+    Err(OpError::failed("unused"))
+  }
+
+  async fn nar_from_path(
+    &mut self,
+    _: String,
+    _: &mut NarOut<'_>,
+  ) -> Result<(), OpError> {
+    Err(OpError::failed("unused"))
+  }
+
+  async fn add_to_store_nar(
+    &mut self,
+    _: String,
+    _: PathInfo,
+    _: &mut Source<'_>,
+  ) -> Result<(), OpError> {
+    Ok(())
+  }
+
+  async fn query_missing(
+    &mut self,
+    _: Vec<DerivedPath>,
+  ) -> Result<Missing, OpError> {
+    Ok(Missing::default())
+  }
+
+  async fn query_derivation_output_map(
+    &mut self,
+    drv: String,
+  ) -> Result<Vec<(String, Option<String>)>, OpError> {
+    if drv.ends_with("-no-out.drv") {
+      return Ok(Vec::new());
+    }
+    Ok(vec![(
+      "out".into(),
+      Some(drv.trim_end_matches(".drv").to_owned()),
+    )])
+  }
+
+  async fn build_paths(
+    &mut self,
+    targets: Vec<DerivedPath>,
+    logger: &mut Logger<'_>,
+  ) -> Result<Vec<medium::KeyedBuildResult>, OpError> {
+    match self.behavior {
+      BuildBehavior::DaemonError => {
+        logger.next("first line\nsecond line").await.unwrap();
+        Err(OpError::failed("daemon exploded"))
+      },
+      BuildBehavior::Fail { empty_msg } => {
+        logger.log_line(1, "compiler error: boom").await.unwrap();
+        let msg = if empty_msg { "" } else { "builder failed" };
+        Ok(fail_all(targets, BuildStatus::TimedOut, msg))
+      },
+      BuildBehavior::PostBuildLogFail => {
+        logger
+          .send(&Message::Result {
+            id:     1,
+            kind:   RES_POST_BUILD_LOG_LINE,
+            fields: vec![Field::String("post-build hook failed".into())],
+          })
+          .await
+          .unwrap();
+        Ok(fail_all(
+          targets,
+          BuildStatus::PermanentFailure,
+          "hook error",
+        ))
+      },
+      BuildBehavior::MultiTargetFail => {
+        let bad_drv = "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-bad.drv";
+        let noisy_drv = "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-noisy.drv";
+        logger.start_build(10, bad_drv, "local").await.unwrap();
+        logger.log_line(10, "fatal in bad drv").await.unwrap();
+        logger.start_build(20, noisy_drv, "local").await.unwrap();
+        for i in 0..30 {
+          logger
+            .log_line(20, &format!("noisy sibling line {i}"))
+            .await
+            .unwrap();
+        }
+        Ok(
+          targets
+            .into_iter()
+            .map(|path| {
+              let result = match &path {
+                DerivedPath::Built { drv, .. } if drv == bad_drv => {
+                  BuildResult::failure(
+                    BuildStatus::PermanentFailure,
+                    "bad drv failed",
+                  )
+                },
+                _ => {
+                  BuildResult {
+                    status: BuildStatus::Built,
+                    ..BuildResult::default()
+                  }
+                },
+              };
+              medium::KeyedBuildResult { path, result }
+            })
+            .collect(),
+        )
+      },
+      BuildBehavior::OmitTarget => Ok(Vec::new()),
+      BuildBehavior::Success => {
+        Ok(
+          targets
+            .into_iter()
+            .map(|path| {
+              let result = match &path {
+                DerivedPath::Built { drv, .. } if drv.ends_with("-ca.drv") => {
+                  BuildResult {
+                    status: BuildStatus::Built,
+                    ..BuildResult::default()
+                  }
+                  .with_outputs([(
+                    "out",
+                    "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-ca",
+                  )])
+                },
+                _ => {
+                  BuildResult {
+                    status: BuildStatus::AlreadyValid,
+                    ..BuildResult::default()
+                  }
+                },
+              };
+              medium::KeyedBuildResult { path, result }
+            })
+            .collect(),
+        )
+      },
+    }
+  }
+}
+
+async fn run_build_outputs(
+  behavior: BuildBehavior,
+  targets: Vec<(&'static str, &'static str)>,
+) -> Result<Vec<String>, Error> {
+  let (client_io, server_io) = duplex(64 * 1024);
+  let (reader, writer) = split(server_io);
+  let mut store = BuildStore { behavior };
+  let server = serve(reader, writer, "test", &mut store);
+  let client = async move {
+    let mut client = Client::connect(client_io).await.unwrap();
+    client.build_outputs(&targets).await
+  };
+  let (res, out) = tokio::join!(server, client);
+  res.unwrap();
+  out
+}
+
+#[tokio::test]
+async fn build_outputs_resolves_realisations_fallback_and_errors() {
+  assert!(
+    run_build_outputs(BuildBehavior::Success, Vec::new())
+      .await
+      .unwrap()
+      .is_empty()
+  );
+
+  let paths = run_build_outputs(BuildBehavior::Success, vec![
+    ("/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-ca.drv", "out"),
+    ("/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-ia.drv", "out"),
+  ])
+  .await
+  .unwrap();
+  assert_eq!(paths, [
+    "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-ca",
+    "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-ia",
+  ]);
+
+  for bad in [
+    ("", "out"),
+    ("foo!out", "out"),
+    ("/nix/store/a.drv", ""),
+    ("/nix/store/a.drv", "*"),
+    ("/nix/store/a.drv", "out,dev"),
+    ("/nix/store/a.drv", "out!dev"),
+  ] {
+    let err = run_build_outputs(BuildBehavior::Success, vec![bad])
+      .await
+      .unwrap_err();
+    assert!(
+      matches!(err, Error::Io(ref e) if e.kind() == io::ErrorKind::InvalidInput),
+      "{bad:?}: {err}"
+    );
+  }
+
+  let Error::Daemon(msg) =
+    run_build_outputs(BuildBehavior::OmitTarget, vec![(
+      "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-ia.drv",
+      "out",
+    )])
+    .await
+    .unwrap_err()
+  else {
+    panic!("expected daemon error for omitted result");
+  };
+  assert!(msg.contains("no build result"), "{msg}");
+
+  let Error::Daemon(msg) = run_build_outputs(BuildBehavior::Success, vec![(
+    "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-no-out.drv",
+    "out",
+  )])
+  .await
+  .unwrap_err() else {
+    panic!("expected daemon error for missing output");
+  };
+  assert!(msg.contains("produced no output path"), "{msg}");
+
+  let Error::Daemon(msg) = run_build_outputs(
+    BuildBehavior::Fail { empty_msg: true },
+    vec![("/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-bad.drv", "out")],
+  )
+  .await
+  .unwrap_err() else {
+    panic!("expected daemon error");
+  };
+  assert!(msg.contains("TimedOut"), "{msg}");
+  assert!(msg.contains("compiler error: boom"), "{msg}");
+
+  let Error::Daemon(msg) =
+    run_build_outputs(BuildBehavior::DaemonError, vec![(
+      "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-bad.drv",
+      "out",
+    )])
+    .await
+    .unwrap_err()
+  else {
+    panic!("expected daemon error");
+  };
+  assert!(msg.contains("daemon exploded"), "{msg}");
+  assert!(msg.contains("first line\nsecond line"), "{msg}");
+
+  let Error::Daemon(msg) = run_build_outputs(
+    BuildBehavior::PostBuildLogFail,
+    vec![("/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-bad.drv", "out")],
+  )
+  .await
+  .unwrap_err() else {
+    panic!("expected daemon error");
+  };
+  assert!(msg.contains("post-build hook failed"), "{msg}");
+
+  let Error::Daemon(msg) =
+    run_build_outputs(BuildBehavior::MultiTargetFail, vec![
+      ("/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-bad.drv", "out"),
+      (
+        "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-noisy.drv",
+        "out",
+      ),
+    ])
+    .await
+    .unwrap_err()
+  else {
+    panic!("expected daemon error");
+  };
+  assert!(msg.contains("fatal in bad drv"), "{msg}");
+  assert!(!msg.contains("noisy sibling line"), "{msg}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn connect_unix_handles_real_and_long_socket_paths() {
+  #[cfg(target_os = "linux")] use std::os::fd::AsRawFd;
+  #[cfg(target_os = "linux")] use std::path::PathBuf;
+  use std::{env, fs, process};
+
+  use tokio::net::UnixListener;
+
+  let base = env::temp_dir().join(format!(
+    "medium-sock-test-{}-{}",
+    process::id(),
+    "a".repeat(90)
+  ));
+  let _ = fs::remove_dir_all(&base);
+  fs::create_dir_all(&base).unwrap();
+  let sock_path = base.join("daemon.sock");
+
+  // Bind via a short /proc/self/fd path on Linux when > SUN_PATH_MAX.
+  let bind_path = {
+    #[cfg(target_os = "linux")]
+    {
+      let dir = fs::File::open(&base).unwrap();
+      let via_fd = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()))
+        .join("daemon.sock");
+      let listener = UnixListener::bind(&via_fd).unwrap();
+      drop(dir);
+      listener
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+      UnixListener::bind(&sock_path).unwrap()
+    }
+  };
+
+  let server = async move {
+    let (stream, _) = bind_path.accept().await.unwrap();
+    let (reader, writer) = stream.into_split();
+    let mut store = BuildStore {
+      behavior: BuildBehavior::Success,
+    };
+    serve(reader, writer, "unix-test", &mut store)
+      .await
+      .unwrap();
+  };
+  let client = async {
+    let mut client = Client::connect_unix(&sock_path).await.unwrap();
+    assert_eq!(client.daemon_version(), "unix-test");
+    assert!(!client.is_valid_path("/nix/store/x").await.unwrap());
+  };
+  tokio::join!(server, client);
+  let _ = fs::remove_dir_all(&base);
 }

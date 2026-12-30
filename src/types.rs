@@ -5,11 +5,11 @@ use std::{
   fmt::{self, Write as _},
   io,
   pin::pin,
-  str::FromStr,
+  str::{CharIndices, FromStr},
   task::{Context, Poll, Waker},
 };
 
-use hallmark::nixbase32;
+use hallmark::{nixbase32, store_path::STORE_DIR_WITH_SLASH};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::{
@@ -606,7 +606,7 @@ impl BuildResult {
   ) -> Self {
     for (name, path) in outputs {
       let id = format!("{ZERO_HASH}!{name}");
-      let base = path.strip_prefix("/nix/store/").unwrap_or(path);
+      let base = path.strip_prefix(STORE_DIR_WITH_SLASH).unwrap_or(path);
       let realisation = [
         "{\"id\":",
         &json_string(&id),
@@ -619,6 +619,23 @@ impl BuildResult {
       self.built_outputs.insert(id, realisation);
     }
     self
+  }
+
+  /// Store path realised for `output`, parsed from [`Self::built_outputs`].
+  #[must_use]
+  pub fn output_path(&self, output: &str) -> Option<String> {
+    let (_, realisation) = self.built_outputs.iter().find(|(id, _)| {
+      id.rsplit_once('!').is_some_and(|(_, name)| name == output)
+    })?;
+    let path = json_object_string_field(realisation, "outPath")?;
+    if path.is_empty() {
+      return None;
+    }
+    if path.starts_with('/') {
+      Some(path)
+    } else {
+      Some(format!("{STORE_DIR_WITH_SLASH}{path}"))
+    }
   }
 
   /// # Errors
@@ -672,6 +689,222 @@ fn json_string(s: &str) -> String {
   }
   out.push('"');
   out
+}
+
+const MAX_JSON_DEPTH: usize = 128;
+
+fn skip_json_ws(input: &str) -> &str {
+  input.trim_start_matches([' ', '\t', '\n', '\r'])
+}
+
+fn json_object_string_field(input: &str, target: &str) -> Option<String> {
+  let mut rest = skip_json_ws(input).strip_prefix('{')?;
+  rest = skip_json_ws(rest);
+  if let Some(tail) = rest.strip_prefix('}') {
+    return skip_json_ws(tail).is_empty().then_some(None)?;
+  }
+  let mut found = None;
+  loop {
+    let mut key = String::new();
+    rest = parse_json_string_into(rest, Some(&mut key))?;
+    rest = skip_json_ws(rest).strip_prefix(':')?;
+    rest = skip_json_ws(rest);
+    if key == target {
+      let mut value = String::new();
+      rest = parse_json_string_into(rest, Some(&mut value))?;
+      found = Some(value);
+    } else {
+      rest = skip_json_value(rest)?;
+    }
+    rest = skip_json_ws(rest);
+    if let Some(after_comma) = rest.strip_prefix(',') {
+      rest = skip_json_ws(after_comma);
+    } else {
+      let tail = rest.strip_prefix('}')?;
+      return skip_json_ws(tail).is_empty().then_some(found).flatten();
+    }
+  }
+}
+
+fn parse_hex4(chars: &mut CharIndices<'_>) -> Option<u16> {
+  let mut code = 0_u16;
+  for _ in 0..4 {
+    let (_, hex) = chars.next()?;
+    let digit = u16::try_from(hex.to_digit(16)?).ok()?;
+    code = (code << 4) | digit;
+  }
+  Some(code)
+}
+
+fn parse_json_string_into<'a>(
+  input: &'a str,
+  mut out: Option<&mut String>,
+) -> Option<&'a str> {
+  let rest = input.strip_prefix('"')?;
+  let mut chars = rest.char_indices();
+  while let Some((index, ch)) = chars.next() {
+    match ch {
+      '"' => return Some(&rest[index + 1..]),
+      '\\' => {
+        let (_, esc) = chars.next()?;
+        let decoded = match esc {
+          '"' => '"',
+          '\\' => '\\',
+          '/' => '/',
+          'b' => '\u{0008}',
+          'f' => '\u{000C}',
+          'n' => '\n',
+          'r' => '\r',
+          't' => '\t',
+          'u' => {
+            let unit = parse_hex4(&mut chars)?;
+            match unit {
+              0xD800..=0xDBFF => {
+                if chars.next()?.1 != '\\' || chars.next()?.1 != 'u' {
+                  return None;
+                }
+                let low = parse_hex4(&mut chars)?;
+                if !(0xDC00..=0xDFFF).contains(&low) {
+                  return None;
+                }
+                let cp = 0x10000
+                  + ((u32::from(unit) - 0xD800) << 10)
+                  + (u32::from(low) - 0xDC00);
+                char::from_u32(cp)?
+              },
+              0xDC00..=0xDFFF => return None,
+              bmp => char::from_u32(u32::from(bmp))?,
+            }
+          },
+          _ => return None,
+        };
+        if let Some(buf) = out.as_deref_mut() {
+          buf.push(decoded);
+        }
+      },
+      other if u32::from(other) < 0x20 => return None,
+      other => {
+        if let Some(buf) = out.as_deref_mut() {
+          buf.push(other);
+        }
+      },
+    }
+  }
+  None
+}
+
+fn skip_json_primitive(input: &str) -> Option<&str> {
+  if let Some(tail) = input
+    .strip_prefix("true")
+    .or_else(|| input.strip_prefix("false"))
+    .or_else(|| input.strip_prefix("null"))
+  {
+    return Some(tail);
+  }
+  let bytes = input.as_bytes();
+  let mut pos = usize::from(bytes.first() == Some(&b'-'));
+  match bytes.get(pos).copied()? {
+    b'0' => pos += 1,
+    b'1'..=b'9' => {
+      pos += 1;
+      while bytes.get(pos).is_some_and(u8::is_ascii_digit) {
+        pos += 1;
+      }
+    },
+    _ => return None,
+  }
+  if bytes.get(pos) == Some(&b'.') {
+    pos += 1;
+    let frac_start = pos;
+    while bytes.get(pos).is_some_and(u8::is_ascii_digit) {
+      pos += 1;
+    }
+    if pos == frac_start {
+      return None;
+    }
+  }
+  if matches!(bytes.get(pos), Some(b'e' | b'E')) {
+    pos += 1;
+    if matches!(bytes.get(pos), Some(b'+' | b'-')) {
+      pos += 1;
+    }
+    let exp_start = pos;
+    while bytes.get(pos).is_some_and(u8::is_ascii_digit) {
+      pos += 1;
+    }
+    if pos == exp_start {
+      return None;
+    }
+  }
+  Some(&input[pos..])
+}
+
+fn skip_json_value(input: &str) -> Option<&str> {
+  enum Container {
+    Object,
+    Array,
+  }
+
+  let mut rest = input;
+  let mut stack = Vec::new();
+  loop {
+    rest = skip_json_ws(rest);
+    match rest.as_bytes().first().copied()? {
+      b'"' => rest = parse_json_string_into(rest, None)?,
+      b'{' => {
+        rest = skip_json_ws(&rest[1..]);
+        if let Some(tail) = rest.strip_prefix('}') {
+          rest = tail;
+        } else {
+          if stack.len() >= MAX_JSON_DEPTH {
+            return None;
+          }
+          stack.push(Container::Object);
+          rest = parse_json_string_into(rest, None)?;
+          rest = skip_json_ws(rest).strip_prefix(':')?;
+          continue;
+        }
+      },
+      b'[' => {
+        rest = skip_json_ws(&rest[1..]);
+        if let Some(tail) = rest.strip_prefix(']') {
+          rest = tail;
+        } else {
+          if stack.len() >= MAX_JSON_DEPTH {
+            return None;
+          }
+          stack.push(Container::Array);
+          continue;
+        }
+      },
+      _ => rest = skip_json_primitive(rest)?,
+    }
+
+    loop {
+      rest = skip_json_ws(rest);
+      match stack.last() {
+        None => return Some(rest),
+        Some(Container::Array) => {
+          if let Some(after_comma) = rest.strip_prefix(',') {
+            rest = after_comma;
+            break;
+          }
+          rest = rest.strip_prefix(']')?;
+          stack.pop();
+        },
+        Some(Container::Object) => {
+          if let Some(after_comma) = rest.strip_prefix(',') {
+            rest = skip_json_ws(after_comma);
+            rest = parse_json_string_into(rest, None)?;
+            rest = skip_json_ws(rest).strip_prefix(':')?;
+            break;
+          }
+          rest = rest.strip_prefix('}')?;
+          stack.pop();
+        },
+      }
+    }
+  }
 }
 
 /// A [`BuildResult`] with the target it belongs to.
@@ -940,6 +1173,73 @@ mod tests {
   fn derived_path_rejects_bad() {
     for s in ["!out", "a!out!dev", "a!", "a!out,"] {
       assert!(s.parse::<DerivedPath>().is_err(), "{s:?}");
+    }
+  }
+
+  #[test]
+  fn build_result_output_path_parses_top_level_realisation() {
+    let result = BuildResult::default().with_outputs([
+      ("out", "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-foo"),
+      ("dev", "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-foo-dev"),
+    ]);
+    assert_eq!(
+      result.output_path("out").as_deref(),
+      Some("/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-foo")
+    );
+    assert_eq!(
+      result.output_path("dev").as_deref(),
+      Some("/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-foo-dev")
+    );
+    assert_eq!(result.output_path("doc"), None);
+
+    let nested = BuildResult {
+      built_outputs: BTreeMap::from([(
+        "sha256:0000!out".to_owned(),
+        r#"{"dependentRealisations":{"a":{"outPath":"wrong"}},"arr":[1,-2.5e+3,true,false,null,{}],"emoji":"\uD83D\uDE00","outPath":"00bgd045z0d4icpbc2yyz4gx48ak44la-right"}"#
+          .to_owned(),
+      )]),
+      ..BuildResult::default()
+    };
+    assert_eq!(
+      nested.output_path("out").as_deref(),
+      Some("/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-right")
+    );
+
+    let abs_and_dup = BuildResult {
+      built_outputs: BTreeMap::from([(
+        "sha256:0000!out".to_owned(),
+        r#"{"outPath":"first","outPath":"\/nix\/store\/00bgd045z0d4icpbc2yyz4gx48ak44la-\u0061"}"#
+          .to_owned(),
+      )]),
+      ..BuildResult::default()
+    };
+    assert_eq!(
+      abs_and_dup.output_path("out").as_deref(),
+      Some("/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-a")
+    );
+
+    for bad in [
+      r#"{"outPath":""}"#,
+      r#"{"outPath":123}"#,
+      r#"{"s":"\uD83D","outPath":"x"}"#,
+      r#"{"s":"\uDC00","outPath":"x"}"#,
+      "{\"s\":\"\x01\",\"outPath\":\"x\"}",
+      r#"{"outPath":"x"} trailing"#,
+      r#"{"a":[1,],"outPath":"x"}"#,
+      &format!(
+        "{{\"a\":{}{},\"outPath\":\"x\"}}",
+        "[".repeat(500),
+        "]".repeat(500)
+      ),
+    ] {
+      let result = BuildResult {
+        built_outputs: BTreeMap::from([(
+          "sha256:0000!out".to_owned(),
+          bad.to_owned(),
+        )]),
+        ..BuildResult::default()
+      };
+      assert_eq!(result.output_path("out"), None, "{bad}");
     }
   }
 

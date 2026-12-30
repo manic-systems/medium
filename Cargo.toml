@@ -29,9 +29,12 @@ hallmark  = { workspace = true }
 thiserror = { workspace = true }
 tokio     = { workspace = true, features = [ "io-util", "macros" ] }
 
+[target.'cfg(unix)'.dependencies]
+tokio = { workspace = true, features = [ "net" ] }
+
 [dev-dependencies]
 proptest = { workspace = true }
-tokio    = { workspace = true, features = [ "net", "rt" ] }
+tokio    = { workspace = true, features = [ "rt" ] }
 
 [lints.clippy]
 pedantic       = "warn"
