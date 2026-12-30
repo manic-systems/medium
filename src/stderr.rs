@@ -32,6 +32,8 @@ pub const STDERR_RESULT: u64 = 0x5253_4C54;
 
 /// Activity type of a derivation build.
 pub const ACT_BUILD: u64 = 105;
+/// Activity type of a post-build hook.
+pub const ACT_POST_BUILD_HOOK: u64 = 110;
 /// Result type of one build log line.
 pub const RES_BUILD_LOG_LINE: u64 = 101;
 /// Result type of one post-build hook log line.
