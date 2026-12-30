@@ -1,6 +1,6 @@
 [package]
 name         = "medium"
-description  = "Nix worker protocol server and client in pure Rust"
+description  = "Nix worker protocol server and client"
 edition      = "2024"
 license      = "EUPL-1.2"
 repository   = "https://github.com/manic-systems/medium"

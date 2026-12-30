@@ -1,25 +1,34 @@
 # medium
 
-A pure-Rust, async implementation of the Nix worker protocol: the wire protocol
-a Nix client speaks to `nix-daemon`. medium implements protocol 1.35 (magic
-`0x123`) on both ends:
+Async client and server for the Nix worker protocol (1.35), built on `tokio`
+and `hallmark`. `Client` talks to `nix-daemon` or any byte stream speaking the
+protocol, `serve` drives a `Handler` on the server side, and NAR transfers
+stream without buffering whole archives.
 
-- a server, `serve` with the `Handler` trait, which decodes ops, drives your
-  handler and encodes replies, so you can stand up a daemon, a build farm
-  gateway or a caching proxy;
-- a client, `Client`, which talks to a real `nix-daemon` or any remote store
-  speaking the protocol.
+## Client
 
-Wire primitives are implemented in the crate (`wire`), and store paths and
-content addressing come from `hallmark`. NAR copying is async and streaming.
-There is no `nix-compat`, no C++ and no `unsafe`.
+`Client::connect_remote` resolves the daemon socket from `$NIX_REMOTE` (falling
+back to `$NIX_DAEMON_SOCKET_PATH`, `$NIX_STATE_DIR`, and
+`/nix/var/nix/daemon-socket/socket`). Use `Client::connect_unix` for an explicit
+socket path or `Client::connect` for any `AsyncRead + AsyncWrite` stream.
+
+```rust
+use medium::Client;
+
+async fn query(path: &str) -> Result<(), medium::Error> {
+  let mut client = Client::connect_remote().await?;
+  println!("daemon {}", client.daemon_version());
+  if let Some(info) = client.query_path_info(path).await? {
+    println!("nar size {}", info.nar_size);
+  }
+  Ok(())
+}
+```
 
 ## Server
 
-A handler implements the required ops (`is_valid_path`, `add_to_store`,
-`ensure_path`, `query_path_info`, `query_valid_paths`, `build_derivation`,
-`nar_from_path`, `add_to_store_nar`, `query_missing`,
-`query_derivation_output_map` and `build_paths`); the rest have defaults.
+Implement `Handler` for the required ops in the table below (optional ops have
+default replies) and pass it to `serve`:
 
 ```rust
 use medium::{DerivedPath, Handler, Missing, OpError, serve};
@@ -49,37 +58,20 @@ async fn run(listener: UnixListener) -> std::io::Result<()> {
   loop {
     let (conn, _) = listener.accept().await?;
     let (reader, writer) = conn.into_split();
-    let _ = serve(reader, writer, "medium 0.1", &mut MyStore).await;
+    let mut store = MyStore;
+    let _ = serve(reader, writer, "medium 0.1", &mut store).await;
   }
 }
 ```
 
-The op futures hold non-`Send` borrows of the connection, so serve concurrent
+Op futures hold non-`Send` borrows of the connection, so drive concurrent
 connections with `tokio::task::spawn_local` on a `LocalSet` rather than
 `tokio::spawn`.
 
-## Client
-
-```rust
-use medium::Client;
-use tokio::net::UnixStream;
-
-async fn query(path: &str) -> Result<(), medium::Error> {
-  let conn = UnixStream::connect("/nix/var/nix/daemon-socket/socket").await?;
-  let mut client = Client::connect(conn).await?;
-  println!("daemon {}", client.daemon_version());
-  if let Some(info) = client.query_path_info(path).await? {
-    println!("nar size {}", info.nar_size);
-  }
-  Ok(())
-}
-```
-
 ## Protocol coverage
 
-`Client` implements every op below. On the server side, an op is either a
-required `Handler` method or has a default reply, so a partial store still
-speaks the full protocol.
+`Client` implements every op below. `serve` dispatches the server ops to
+`Handler`, falling back to defaults for optional ones.
 
 <!--markdownlint-disable MD013-->
 
@@ -114,16 +106,14 @@ speaks the full protocol.
 
 <!--markdownlint-enable MD013-->
 
-Realisation ops carry the full realisation as JSON. medium always negotiates
-protocol 1.31 or newer, so bare output paths never appear on the wire.
+Protocol 1.35 is required on both ends, so realisation ops carry JSON
+realisations rather than bare output paths.
 
-Ops that need a full local store are not exposed, since medium is a protocol
-crate rather than a store: store maintenance (`OptimiseStore`, `VerifyStore`),
-substituter info (`QuerySubstitutablePathInfo(s)`), `AddBuildLog`,
-`QueryAllValidPaths`, and the ops Nix itself marks obsolete (`AddTextToStore`,
+Not implemented: store maintenance (`OptimiseStore`, `VerifyStore`),
+substituter metadata (`QuerySubstitutablePathInfo(s)`), `AddBuildLog`,
+`QueryAllValidPaths`, and obsolete Nix ops (`AddTextToStore`,
 `ExportPath`/`ImportPaths`, `QueryDeriver`, `QueryDerivationOutputs`/`-Names`,
-`HasSubstitutes` and so on). A handler can build any of these on the primitives
-in `wire`.
+`HasSubstitutes`, etc.).
 
 ## License
 
