@@ -150,11 +150,11 @@ fn parse_remote_socket_with_default(
 
 /// Parse a `NIX_REMOTE` value into a Unix daemon socket path.
 ///
-/// Accepts `""`, `"daemon"`, `"daemon?..."`, `"unix://"`, `"unix://?..."`, and
-/// `"unix://<percent-encoded-path>[?...]"`. Store URIs that do not refer to a
-/// Unix daemon socket (such as `"auto"`, `"local"`, or `"ssh-ng://..."`) are
-/// rejected because `medium` only opens Unix daemon sockets. Query parameters
-/// are ignored.
+/// Accepts `""`, `"?..."`, `"daemon"`, `"daemon?..."`, `"unix://"`,
+/// `"unix://?..."`, and `"unix://<percent-encoded-path>[?...]"`. Store URIs
+/// that do not refer to a Unix daemon socket (such as `"auto"`, `"local"`, or
+/// `"ssh-ng://..."`) are rejected because `medium` only opens Unix daemon
+/// sockets. Query parameters are ignored.
 ///
 /// # Errors
 ///
@@ -208,7 +208,7 @@ pub struct Client<S> {
 #[cfg(unix)]
 async fn connect_unix_stream(path: &Path) -> io::Result<UnixStream> {
   #[cfg(target_os = "linux")]
-  if path.as_os_str().as_encoded_bytes().len() >= 100
+  if path.as_os_str().as_encoded_bytes().len() >= 108
     && let (Some(parent), Some(name)) = (path.parent(), path.file_name())
     && !parent.as_os_str().is_empty()
   {
@@ -1013,22 +1013,46 @@ where
 
 #[derive(Default)]
 struct BuildLogCapture {
-  global:        VecDeque<String>,
-  activity_drv:  BTreeMap<u64, String>,
-  activity_logs: BTreeMap<u64, VecDeque<String>>,
+  global:          VecDeque<String>,
+  activity_drv:    BTreeMap<u64, String>,
+  activity_parent: BTreeMap<u64, u64>,
+  activity_logs:   BTreeMap<u64, VecDeque<String>>,
 }
 
 impl BuildLogCapture {
+  fn build_activity_for(&self, id: u64) -> u64 {
+    let mut current = id;
+    for _ in 0..16 {
+      if self.activity_drv.contains_key(&current) {
+        return current;
+      }
+      let Some(&parent) = self.activity_parent.get(&current) else {
+        break;
+      };
+      if parent == 0 || parent == current {
+        break;
+      }
+      current = parent;
+    }
+    id
+  }
+
   fn record(&mut self, message: Message) {
     match message {
       Message::Next(text) => push_log_lines(&mut self.global, &text),
       Message::StartActivity {
         id,
-        kind: ACT_BUILD,
+        kind,
         fields,
+        parent,
         ..
       } => {
-        if let Some(Field::String(drv)) = fields.into_iter().next() {
+        if parent != 0 {
+          self.activity_parent.insert(id, parent);
+        }
+        if kind == ACT_BUILD
+          && let Some(Field::String(drv)) = fields.into_iter().next()
+        {
           self.activity_drv.insert(id, drv);
         }
       },
@@ -1039,9 +1063,10 @@ impl BuildLogCapture {
       } => {
         if let Some(Field::String(text)) = fields.into_iter().next() {
           push_log_lines(&mut self.global, &text);
+          let owner = self.build_activity_for(id);
           let entry = self
             .activity_logs
-            .entry(id)
+            .entry(owner)
             .or_insert_with(|| VecDeque::with_capacity(BUILD_LOG_TAIL));
           push_log_lines(entry, &text);
         }

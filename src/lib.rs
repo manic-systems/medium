@@ -56,11 +56,9 @@
 //!
 //! ```no_run
 //! use medium::Client;
-//! use tokio::net::UnixStream;
 //!
 //! async fn query(path: &str) -> Result<(), medium::Error> {
-//!   let conn = UnixStream::connect("/nix/var/nix/daemon-socket/socket").await?;
-//!   let mut client = Client::connect(conn).await?;
+//!   let mut client = Client::connect_remote().await?;
 //!   if let Some(info) = client.query_path_info(path).await? {
 //!     println!("nar size {}", info.nar_size);
 //!   }

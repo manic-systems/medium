@@ -20,7 +20,15 @@ use medium::{
   handshake,
   op,
   serve,
-  stderr::{Field, Logger, Message, RES_POST_BUILD_LOG_LINE, read_message},
+  stderr::{
+    ACT_POST_BUILD_HOOK,
+    Field,
+    LVL_INFO,
+    Logger,
+    Message,
+    RES_POST_BUILD_LOG_LINE,
+    read_message,
+  },
   wire::{read_bool, write_bool, write_bytes, write_count, write_u64},
   write_framed,
 };
@@ -634,7 +642,7 @@ async fn fatal_upload_error_is_not_downgraded_by_truncation() {
     client.shutdown().await.unwrap();
     let mut trailing = Vec::new();
     client.read_to_end(&mut trailing).await.unwrap();
-    assert!(trailing.is_empty());
+    assert_eq!(trailing, b"");
   };
   let (result, ()) = tokio::join!(server, client);
   assert!(
@@ -654,6 +662,59 @@ fn fail_all(
         path,
         result: BuildResult::failure(status, msg),
       }
+    })
+    .collect()
+}
+
+async fn multi_target_fail(
+  targets: Vec<DerivedPath>,
+  logger: &mut Logger<'_>,
+) -> Vec<medium::KeyedBuildResult> {
+  let bad_drv = "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-bad.drv";
+  let noisy_drv = "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-noisy.drv";
+  logger.start_build(10, bad_drv, "local").await.unwrap();
+  logger.log_line(10, "fatal in bad drv").await.unwrap();
+  logger
+    .send(&Message::StartActivity {
+      id:     11,
+      level:  LVL_INFO,
+      kind:   ACT_POST_BUILD_HOOK,
+      text:   "post-build hook".into(),
+      fields: Vec::new(),
+      parent: 10,
+    })
+    .await
+    .unwrap();
+  logger
+    .send(&Message::Result {
+      id:     11,
+      kind:   RES_POST_BUILD_LOG_LINE,
+      fields: vec![Field::String("child hook detail".into())],
+    })
+    .await
+    .unwrap();
+  logger.start_build(20, noisy_drv, "local").await.unwrap();
+  for i in 0..30 {
+    logger
+      .log_line(20, &format!("noisy sibling line {i}"))
+      .await
+      .unwrap();
+  }
+  targets
+    .into_iter()
+    .map(|path| {
+      let result = match &path {
+        DerivedPath::Built { drv, .. } if drv == bad_drv => {
+          BuildResult::failure(BuildStatus::PermanentFailure, "bad drv failed")
+        },
+        _ => {
+          BuildResult {
+            status: BuildStatus::Built,
+            ..BuildResult::default()
+          }
+        },
+      };
+      medium::KeyedBuildResult { path, result }
     })
     .collect()
 }
@@ -784,39 +845,7 @@ impl Handler for BuildStore {
         ))
       },
       BuildBehavior::MultiTargetFail => {
-        let bad_drv = "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-bad.drv";
-        let noisy_drv = "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-noisy.drv";
-        logger.start_build(10, bad_drv, "local").await.unwrap();
-        logger.log_line(10, "fatal in bad drv").await.unwrap();
-        logger.start_build(20, noisy_drv, "local").await.unwrap();
-        for i in 0..30 {
-          logger
-            .log_line(20, &format!("noisy sibling line {i}"))
-            .await
-            .unwrap();
-        }
-        Ok(
-          targets
-            .into_iter()
-            .map(|path| {
-              let result = match &path {
-                DerivedPath::Built { drv, .. } if drv == bad_drv => {
-                  BuildResult::failure(
-                    BuildStatus::PermanentFailure,
-                    "bad drv failed",
-                  )
-                },
-                _ => {
-                  BuildResult {
-                    status: BuildStatus::Built,
-                    ..BuildResult::default()
-                  }
-                },
-              };
-              medium::KeyedBuildResult { path, result }
-            })
-            .collect(),
-        )
+        Ok(multi_target_fail(targets, logger).await)
       },
       BuildBehavior::OmitTarget => Ok(Vec::new()),
       BuildBehavior::Success => {
@@ -870,11 +899,11 @@ async fn run_build_outputs(
 
 #[tokio::test]
 async fn build_outputs_resolves_realisations_fallback_and_errors() {
-  assert!(
+  assert_eq!(
     run_build_outputs(BuildBehavior::Success, Vec::new())
       .await
-      .unwrap()
-      .is_empty()
+      .unwrap(),
+    Vec::<String>::new()
   );
 
   let paths = run_build_outputs(BuildBehavior::Success, vec![
@@ -975,6 +1004,7 @@ async fn build_outputs_resolves_realisations_fallback_and_errors() {
     panic!("expected daemon error");
   };
   assert!(msg.contains("fatal in bad drv"), "{msg}");
+  assert!(msg.contains("child hook detail"), "{msg}");
   assert!(!msg.contains("noisy sibling line"), "{msg}");
 }
 
@@ -1025,11 +1055,12 @@ mod unix_socket {
     let base = env::temp_dir().join(format!(
       "medium-sock-{}-{}",
       process::id(),
-      "a".repeat(90)
+      "a".repeat(100)
     ));
     let _ = fs::remove_dir_all(&base);
     fs::create_dir_all(&base).unwrap();
     let sock_path = base.join("daemon.sock");
+    assert!(sock_path.as_os_str().as_encoded_bytes().len() >= 108);
     let dir = fs::File::open(&base).unwrap();
     let via_fd = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()))
       .join("daemon.sock");

@@ -700,8 +700,8 @@ fn skip_json_ws(input: &str) -> &str {
 fn json_object_string_field(input: &str, target: &str) -> Option<String> {
   let mut rest = skip_json_ws(input).strip_prefix('{')?;
   rest = skip_json_ws(rest);
-  if let Some(tail) = rest.strip_prefix('}') {
-    return skip_json_ws(tail).is_empty().then_some(None)?;
+  if rest.starts_with('}') {
+    return None;
   }
   let mut found = None;
   loop {
