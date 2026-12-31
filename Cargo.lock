@@ -158,9 +158,9 @@ dependencies = [
 
 [[package]]
 name = "hallmark"
-version = "1.1.0"
+version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ecaa90a827ee8ac1bb4a62209c4945065d712e866ece484dec3f8dce8d3ffca5"
+checksum = "51929c2c07c16b865c88c98232f7971ba3bd6e0051979221d8e821ffce60cf09"
 dependencies = [
  "flub",
  "hmac-sha256",
