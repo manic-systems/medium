@@ -979,55 +979,63 @@ async fn build_outputs_resolves_realisations_fallback_and_errors() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn connect_unix_handles_real_and_long_socket_paths() {
-  #[cfg(target_os = "linux")] use std::os::fd::AsRawFd;
-  #[cfg(target_os = "linux")] use std::path::PathBuf;
-  use std::{env, fs, process};
+mod unix_socket {
+  use std::{env, fs, path::Path, process};
 
+  use medium::{Client, serve};
   use tokio::net::UnixListener;
 
-  let base = env::temp_dir().join(format!(
-    "medium-sock-test-{}-{}",
-    process::id(),
-    "a".repeat(90)
-  ));
-  let _ = fs::remove_dir_all(&base);
-  fs::create_dir_all(&base).unwrap();
-  let sock_path = base.join("daemon.sock");
+  use super::{BuildBehavior, BuildStore};
 
-  // Bind via a short /proc/self/fd path on Linux when > SUN_PATH_MAX.
-  let bind_path = {
-    #[cfg(target_os = "linux")]
-    {
-      let dir = fs::File::open(&base).unwrap();
-      let via_fd = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()))
-        .join("daemon.sock");
-      let listener = UnixListener::bind(&via_fd).unwrap();
-      drop(dir);
-      listener
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-      UnixListener::bind(&sock_path).unwrap()
-    }
-  };
-
-  let server = async move {
-    let (stream, _) = bind_path.accept().await.unwrap();
-    let (reader, writer) = stream.into_split();
-    let mut store = BuildStore {
-      behavior: BuildBehavior::Success,
+  async fn check_connect(listener: UnixListener, sock_path: &Path) {
+    let server = async move {
+      let (stream, _) = listener.accept().await.unwrap();
+      let (reader, writer) = stream.into_split();
+      let mut store = BuildStore {
+        behavior: BuildBehavior::Success,
+      };
+      serve(reader, writer, "unix-test", &mut store)
+        .await
+        .unwrap();
     };
-    serve(reader, writer, "unix-test", &mut store)
-      .await
-      .unwrap();
-  };
-  let client = async {
-    let mut client = Client::connect_unix(&sock_path).await.unwrap();
-    assert_eq!(client.daemon_version(), "unix-test");
-    assert!(!client.is_valid_path("/nix/store/x").await.unwrap());
-  };
-  tokio::join!(server, client);
-  let _ = fs::remove_dir_all(&base);
+    let client = async {
+      let mut client = Client::connect_unix(sock_path).await.unwrap();
+      assert_eq!(client.daemon_version(), "unix-test");
+      assert!(!client.is_valid_path("/nix/store/x").await.unwrap());
+    };
+    tokio::join!(server, client);
+  }
+
+  #[tokio::test]
+  async fn connect_unix_handles_real_socket() {
+    let base = env::temp_dir().join(format!("medium-sock-{}", process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    let sock_path = base.join("daemon.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    check_connect(listener, &sock_path).await;
+    let _ = fs::remove_dir_all(&base);
+  }
+
+  #[cfg(target_os = "linux")]
+  #[tokio::test]
+  async fn connect_unix_handles_long_socket_path() {
+    use std::{os::fd::AsRawFd, path::PathBuf};
+
+    let base = env::temp_dir().join(format!(
+      "medium-sock-{}-{}",
+      process::id(),
+      "a".repeat(90)
+    ));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    let sock_path = base.join("daemon.sock");
+    let dir = fs::File::open(&base).unwrap();
+    let via_fd = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()))
+      .join("daemon.sock");
+    let listener = UnixListener::bind(&via_fd).unwrap();
+    drop(dir);
+    check_connect(listener, &sock_path).await;
+    let _ = fs::remove_dir_all(&base);
+  }
 }
